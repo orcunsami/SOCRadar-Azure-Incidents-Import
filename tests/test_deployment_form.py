@@ -246,7 +246,10 @@ if __name__ == "__main__":
     form_path = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "createUiDefinition.json"
     template = json.loads((ROOT / "azuredeploy.json").read_text(encoding="ascii"))
     form = json.loads(form_path.read_text(encoding="ascii"))
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
     try:
+        buttons = [line for line in readme.splitlines() if "portal.azure.com/#create" in line]
+        assert buttons and all("%2Fazuredeploy.json/createUIDefinitionUri/" in b and b.rstrip().endswith("%2FcreateUiDefinition.json)") for b in buttons), "Deploy button does not open createUiDefinition.json"
         count = check_form(template, form)
     except AssertionError as error:
         sys.exit(f"FAIL: deployment form parity: {error}")

@@ -2,7 +2,7 @@
 
 Imports SOCRadar alarms into Microsoft Sentinel as incidents. SOCRadar is only read, never changed: closing an incident in Microsoft Sentinel does not change the alarm in SOCRadar. The full version of this integration is [SOCRadar-Azure-Incidents](https://github.com/orcunsami/SOCRadar-Azure-Incidents).
 
-[![Deploy to Azure](https://aka.ms/deploytoazurebutton)](https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2Forcunsami%2FSOCRadar-Azure-Incidents-Import%2Fmaster%2Fazuredeploy.json)
+[![Deploy to Azure](https://aka.ms/deploytoazurebutton)](https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2Forcunsami%2FSOCRadar-Azure-Incidents-Import%2Fmaster%2Fazuredeploy.json/createUIDefinitionUri/https%3A%2F%2Fraw.githubusercontent.com%2Forcunsami%2FSOCRadar-Azure-Incidents-Import%2Fmaster%2FcreateUiDefinition.json)
 
 ## Architecture
 
@@ -314,6 +314,8 @@ with the time the run *started*:
   schedule, including its start time and time zone; an explicit `Off` or hour replaces it.
 - The first run at or after 09:00 UTC each day, when the last run was before 09:00 UTC, reads at
   least the last 5 days (7200 minutes). A capped scan keeps that same window until all pages finish.
+  So a new install also receives alarms up to 5 days old, even when `InitialLookbackMinutes` is
+  shorter; this can start on the second run if the first run was capped.
 - A completed run writes the checkpoint after reading every page. A capped run stores its window
   start and continues from it on later runs. If any AlertBacked alarm row or an earlier step for
   that alarm fails, the checkpoint records the window start and the run fails so the next run retries it.
