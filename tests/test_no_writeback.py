@@ -35,6 +35,11 @@ FORBIDDEN = ["SyncSeverity", "SyncPlaybookName", "SOCRadar-Alarm-Sync", "Update_
 
 failures = []
 
+# The deployment form is customer text too.
+with open(os.path.join(REPO, "createUiDefinition.json"), encoding="utf-8") as fh:
+    for word in re.findall(r"(?i)\bsync(?:s|ed|ing)?\b|write-?back|bidirectional", fh.read()):
+        failures.append(f"createUiDefinition.json: mentions {word!r}")
+
 
 def rel(path):
     return os.path.relpath(path, REPO)
