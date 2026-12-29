@@ -6,7 +6,7 @@ that is shipped in the root template and in the standalone playbook (a small eva
 dozen Workflow Definition functions it uses) against fixed clock times, so the rule is tested
 as written and not as remembered:
 
-  - no checkpoint                      -> InitialLookbackMinutes, no rescan
+  - no checkpoint                      -> configured lookback, with a 1515-minute floor in daily mode
   - first run at or after 09:00 UTC    -> at least 7200 minutes (5 days), once per UTC day
   - every other run                    -> the gap since the last run, as before
   - a stale checkpoint                 -> still clamped to 10080 minutes (7 days)
@@ -24,6 +24,8 @@ import os
 import re
 import sys
 from datetime import datetime, timedelta
+
+from test_import_daily_hour import evaluate as evaluate_arm
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FILES = [os.path.join(REPO, "azuredeploy.json")] + sorted(
@@ -52,7 +54,7 @@ def ticks(value):
 
 # ---- a small evaluator for the expression, nothing more --------------------------------
 
-TOKEN = re.compile(r"\s*(?:(?P<str>'(?:[^']|'')*')|(?P<num>\d+)|(?P<name>[A-Za-z_]\w*)|(?P<op>\?\[|[(),\]]))")
+TOKEN = re.compile(r"\s*(?:(?P<str>'(?:[^']|'')*')|(?P<num>-?\d+)|(?P<name>[A-Za-z_]\w*)|(?P<op>\?\[|[(),\]]))")
 
 
 def tokenize(text):
@@ -87,6 +89,8 @@ def evaluate(expression, now, checkpoint, params):
         if kind == "num":
             return lambda: int(val)
         assert kind == "name", (kind, val)
+        if val in ("true", "false"):
+            return lambda: val == "true"
         take()  # (
         args = []
         if peek() != ("op", ")"):
@@ -123,11 +127,17 @@ def evaluate(expression, now, checkpoint, params):
             "add": lambda x, y: x + y, "sub": lambda x, y: x - y,
             "mul": lambda x, y: x * y, "div": lambda x, y: x // y,
             "ticks": ticks,
+            "addMinutes": lambda dt, minutes: dt + timedelta(minutes=minutes),
             "concat": lambda *xs: "".join(str(x) for x in xs),
             "formatDateTime": fmt,
             "and": lambda *xs: all(xs),
+            "not": lambda x: not x,
+            "equals": lambda x, y: x == y,
             "greaterOrEquals": lambda x, y: x >= y,
             "less": lambda x, y: x < y,
+            "greater": lambda x, y: x > y,
+            "string": lambda x: "" if x is None else str(x),
+            "toLower": lambda x: x.lower(),
         }
         return table[name](*a)
 
@@ -136,11 +146,17 @@ def evaluate(expression, now, checkpoint, params):
     return root()
 
 
+def is_import_app(resource):
+    """The root template also carries the Sync Logic App, which has no window and is not tested here."""
+    return (resource.get("type") == "Microsoft.Logic/workflows"
+            and "Determine_Lookback" in resource["properties"]["definition"]["actions"])
+
+
 def lookback_expression(path):
     with open(path, encoding="utf-8") as fh:
         template = json.load(fh)
     for resource in template["resources"]:
-        if resource.get("type") == "Microsoft.Logic/workflows":
+        if is_import_app(resource):
             return template, resource["properties"]["definition"]["actions"]["Determine_Lookback"]["inputs"]
     raise SystemExit(f"{rel(path)}: no Logic App")
 
@@ -153,9 +169,12 @@ def stamp(dt):
     return dt.strftime("%Y-%m-%dT%H:%M:%S.") + "0000000Z"
 
 
+KNOWN_STATUSES = ("createArray('OPEN', 'INVESTIGATING', 'PENDING_INFO', 'LEGAL_REVIEW', 'VENDOR_ASSESSMENT', "
+                  "'RESOLVED', 'FALSE_POSITIVE', 'DUPLICATE', 'PROCESSED_INTERNALLY', 'MITIGATED', 'NOT_APPLICABLE')")
 EXPECTED_GATE = {"and": [
     {"or": [{"equals": ["@parameters('ImportAllStatuses')", True]},
-            {"equals": ["@coalesce(items('For_Each_Alarm')?['status'], 'OPEN')", "OPEN"]}]},
+            {"equals": ["@contains(parameters('ImportAllowedStatuses'), toUpper(coalesce(items('For_Each_Alarm')?['status'], 'OPEN')))", True]},
+            {"equals": [f"@contains({KNOWN_STATUSES}, toUpper(coalesce(items('For_Each_Alarm')?['status'], '')))", False]}]},
     {"equals": ["@parameters('IncidentMode')", "Direct"]},
     {"equals": ["@variables('incidents_truncated')", False]},
 ]}
@@ -186,14 +205,35 @@ CASES_SLOW = [
 for path in FILES:
     template, expression = lookback_expression(path)
     for label, now, last, expected in CASES:
-        got = evaluate(expression, now, {"LastRunUtc": last} if last else {}, PARAMS)
+        got = evaluate(expression, now, {"LastRunUtc": last} if last is not None else {}, PARAMS)
         check(got == expected, f"{rel(path)}: {label}: expected {expected}, got {got}")
 
-    check("less(ticks(coalesce(body('Read_Checkpoint')?['LastRunUtc'], utcNow())), ticks(concat(" in expression,
-          f"{rel(path)}: the once-a-day guard reads the checkpoint without a fallback")
+    workflow = next(resource for resource in template["resources"] if is_import_app(resource))
+    binding = workflow["properties"]["parameters"]["InitialLookbackMinutes"]["value"]
+    initial_cases = (
+        ("Off", None, 600, 600), ("8", None, 600, 1515),
+        ("9", None, 600, 1515),
+        ("8", None, 2100, 2100), ("12", None, 10080, 10080),
+        ("Keep", {}, 600, 600), ("Keep", {"frequency": "Day"}, 600, 1515),
+    )
+    for mode, existing, supplied, expected in initial_cases:
+        now = day(8, 0)
+        values = {"ImportDailyHour": mode, "InitialLookbackMinutes": supplied}
+        if mode == "Keep":
+            values["ExistingRecurrence"] = existing
+        effective = evaluate_arm(binding, values)
+        got = evaluate(expression, now, {}, {**PARAMS, "InitialLookbackMinutes": effective})
+        check(got == expected, f"{rel(path)}: initial lookback {mode}/{supplied}: expected {expected}, got {got}")
+        got = evaluate(expression, now, {"LastRunUtc": stamp(day(8, 55, back=1))}, {**PARAMS, "InitialLookbackMinutes": effective})
+        check(got == 1400, f"{rel(path)}: checkpoint lookback {mode}/{supplied}: expected 1400, got {got}")
+
+    check("ticks(coalesce(body('Read_Checkpoint')?['LastRunUtc'], utcNow()))" in expression,
+          f"{rel(path)}: the once-a-day guard does not handle an empty checkpoint safely")
+    check("toLower(string(coalesce(body('Read_Checkpoint')?['Capped'], 'false')))" in expression,
+          f"{rel(path)}: Capped is not normalized safely across text, bool, and missing values")
     gate = None
     for resource in template["resources"]:
-        if resource.get("type") == "Microsoft.Logic/workflows":
+        if is_import_app(resource):
             loop = resource["properties"]["definition"]["actions"]["Pagination_Loop"]["actions"]
             gate = loop["For_Each_Alarm"]["actions"]["Check_If_Should_Import"].get("expression")
     check(gate == EXPECTED_GATE,
@@ -201,8 +241,14 @@ for path in FILES:
           f"Direct mode, list of existing incidents complete): {json.dumps(gate)[:200]}")
 
     for label, now, last, expected in CASES_SLOW:
-        got = evaluate(expression, now, {"LastRunUtc": last} if last else {}, SLOW)
+        got = evaluate(expression, now, {"LastRunUtc": last} if last is not None else {}, SLOW)
         check(got == expected, f"{rel(path)}: {label}: expected {expected}, got {got}")
+
+    capped_stamp = stamp(day(9, 0, back=1) - timedelta(minutes=1515))
+    capped_minutes = evaluate(expression, day(9, 0), {"LastRunUtc": capped_stamp, "Capped": True},
+                              {"InitialLookbackMinutes": 1515, "PollingIntervalMinutes": 5})
+    check(capped_minutes >= 7200,
+          f"{rel(path)}: a still-capped import must reach the daily five-day window (expected >=7200, got {capped_minutes})")
 
     names = " ".join(template.get("parameters", {})).lower()
     check("rescan" not in names, f"{rel(path)}: a parameter exposes the rescan")
@@ -211,7 +257,7 @@ for path in FILES:
     with open(path, encoding="utf-8") as fh:
         text = fh.read()
     for resource in template["resources"]:
-        if resource.get("type") != "Microsoft.Logic/workflows":
+        if not is_import_app(resource):
             continue
 
         def walk(actions):

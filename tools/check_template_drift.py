@@ -163,6 +163,31 @@ def main():
                  "Build_Labels", "Build_Tags"):
         compare(name, action_field(root_import, name, "inputs"), action_field(mod_import, name, "inputs"))
 
+    def import_properties(template):
+        for resource in template.get("resources", []):
+            props = resource.get("properties", {})
+            actions = props.get("definition", {}).get("actions", {})
+            if "Determine_Lookback" in actions:
+                return props
+        return None
+
+    root_props, import_props = import_properties(root), import_properties(load(IMPORT))
+    if root_props is None or import_props is None:
+        failures.append("Import workflow properties are missing from one template")
+    else:
+        compare("Import Recurrence", root_props["definition"]["triggers"]["Recurrence"],
+                import_props["definition"]["triggers"]["Recurrence"])
+        for parameter in ("AlertBackedMaxNewPerRun", "InitialLookbackMinutes"):
+            compare(parameter, root_props["parameters"].get(parameter), import_props["parameters"].get(parameter))
+
+    def schedule_reader(template):
+        for resource in template.get("resources", []):
+            if resource.get("name") == "[variables('ImportScheduleReaderName')]":
+                return resource.get("properties", {}).get("template")
+        return None
+
+    compare("Import schedule reader", schedule_reader(root), schedule_reader(load(IMPORT)))
+
     # The checkpoint is what decides how far back a run looks. A one-sided change to its
     # URI, its body or the run-start stamp puts the two copies on different windows, and
     # the difference only shows up as silently skipped alarms.
@@ -235,13 +260,9 @@ def main():
     compare("Log_Audit_Event body", request_body(root_import, "Log_Audit_Event"),
             request_body(mod_import, "Log_Audit_Event"))
 
-    # Redaction: every data collection rule in root and the standalone infrastructure
-    # playbooks must keep the pack() allow-list. Workbook has no
-    # DCR and are not part of this sweep.
-    for label, path in (("root", ROOT), ("alarms infrastructure", ALARMS_INFRA), ("audit infrastructure", AUDIT_INFRA)):
-        for kql in transforms(load(path)):
-            if not kql or "pack(" not in kql:
-                failures.append(f"transformKql in {label}: missing the pack() allow-list (value: {str(kql)[:60]})")
+    # Root and separately deployed DCRs must retain the same field-preserving transform.
+    compare("Alarms and audit DCR transforms", sorted(transforms(root)),
+            sorted([*transforms(load(ALARMS_INFRA)), *transforms(load(AUDIT_INFRA))]))
 
     # An existing workspace must never be rewritten by the deployment. A workspace resource
     # in a template is a create-or-update, so an ungated one PUTs sku=PerGB2018 over the

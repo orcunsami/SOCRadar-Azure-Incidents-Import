@@ -13,7 +13,8 @@ import sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RETIRED = '"/alarm/", AlarmId'
-LIVE = '/alarm-management?tab=approved&field=alarmId&operator=equals&value=", AlarmId)'
+LIVE = '/alarm-management?tab='
+ALARM_FILTER = '&field=alarmId&operator=equals&value='
 
 failures = []
 checks = 0
@@ -42,7 +43,8 @@ for path in builders + templates:
 for path in builders:
     text = open(path, encoding="utf-8").read()
     if "platform.socradar.com" in text and "CompanyId" in text:
-        check(LIVE in text, "%s builds a platform link but not the live alarm-management form" % rel(path))
+        check(LIVE in text and ALARM_FILTER in text,
+              "%s builds a platform link but not the live alarm-management form" % rel(path))
 
 print("\n".join("  - %s" % f for f in failures))
 if failures:

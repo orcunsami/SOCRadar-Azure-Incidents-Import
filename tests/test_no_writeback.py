@@ -62,8 +62,12 @@ def walk_actions(actions, prefix=""):
 def workflows(template):
     """Every Logic App in the template, including those inside a nested deployment."""
     found = []
-    for resource in template.get("resources", []):
-        if str(resource.get("type", "")).lower() == "microsoft.logic/workflows":
+    resources = template.get("resources", [])
+    if isinstance(resources, dict):
+        resources = resources.values()
+    for resource in resources:
+        if (str(resource.get("type", "")).lower() == "microsoft.logic/workflows"
+                and not resource.get("existing")):
             found.append(resource)
         inner = (resource.get("properties") or {}).get("template")
         if isinstance(inner, dict):

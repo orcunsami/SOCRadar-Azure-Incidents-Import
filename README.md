@@ -10,9 +10,12 @@ Imports SOCRadar alarms into Microsoft Sentinel as incidents. SOCRadar is only r
 
 Pulls alarms from SOCRadar and opens Microsoft Sentinel incidents. Each incident is titled
 `[SOCRadar] #<alarm id> - <title>` and labelled with the alarm id, type, subtype and SOCRadar
-severity. OPEN alarms only by default. See [Import window and
+severity. The ARM template defaults to OPEN alarms; the deployment form selects All. See [Import window and
 de-duplication](#import-window-and-de-duplication) for how it picks its window and skips alarms
 it has already imported.
+
+The Azure deployment form selects **All** by default. Direct ARM deployments default to OPEN
+only. Clear **All** in the form to choose individual statuses.
 
 ```mermaid
 flowchart LR
@@ -132,8 +135,13 @@ exist. Deploy into the workspace's own resource group to use alert-backed mode.
 | `DeployNewWorkspace` | `false` | `false` requires the workspace to exist and fails on a misspelled name before anything is created. `true` creates `WorkspaceName` when it does not exist yet; an existing workspace of that name is left as it is: the workspace resource states no settings, and a live check found tags, pricing tier, retention, daily cap and feature flags unchanged after redeploying. Ignored when `WorkspaceResourceGroup` is not the deployment RG. With `true`, an existing workspace in a region other than `WorkspaceLocation` fails with `InvalidResourceLocation` and nothing is created -- set `WorkspaceLocation` to its region. |
 | `SentinelRoleLevel` | `Responder` | `Responder` (least-privilege) or `Contributor`. Applies to the Logic App's identity while `EnableIoCEnrichment` is `false`; with it `true` the identity gets Contributor so it can add entities |
 | `PollingIntervalMinutes` | `5` | How often to check for alarms (1-60). Also sets the floor of the import window |
+| `ImportDailyHour` | `Keep` | Preserve a supported daily schedule. Choose `Off` for minute polling or `0` to `23` for a daily hour |
+| `ImportTimeZone` | `GMT Standard Time` | Time zone used when setting a new daily hour |
 | `InitialLookbackMinutes` | `600` | Lookback window when there is no checkpoint yet (10 hours). 10 to 10080 |
-| `ImportAllStatuses` | `false` | `true` imports RESOLVED / FALSE_POSITIVE / MITIGATED too, as already-closed incidents -- see [Importing closed alarms](#importing-closed-alarms) |
+| `ImportOpen` | `true` | Import OPEN alarms |
+| `ImportOnHold` | `false` | Import ON HOLD alarms (INVESTIGATING, PENDING_INFO, LEGAL_REVIEW, VENDOR_ASSESSMENT). In AlertBacked mode these also open incidents |
+| `ImportClosed` | `false` | Import closed alarms (RESOLVED, FALSE_POSITIVE, DUPLICATE, PROCESSED_INTERNALLY, MITIGATED, NOT_APPLICABLE). In AlertBacked mode these are stored in the alarms table but do not open incidents |
+| `ImportAllStatuses` | `false` | In the deployment form, **All** is selected by default. `true` imports every status without sending a status filter |
 | `IncidentMode` | `AlertBacked` | `AlertBacked` writes the alarms to `SOCRadar_Alarms_CL` and a scheduled analytics rule raises one alert and one incident per alarm, which is what makes them show up in the Microsoft Defender portal. `Direct` creates the incidents from the import Logic App; they never reach the Defender portal, and it is the only value that works when the workspace is in another resource group -- see [Incident mode](#incident-mode) |
 | `EnableIoCEnrichment` | `true` | Attach IP/domain/URL indicators from the alarm to the incident as entities (see [IoC Entity Enrichment](#ioc-entity-enrichment)) |
 | `EnableAuditLogging` | `true` | Writes audit events to `SOCRadarAuditLog_CL` |
@@ -149,6 +157,10 @@ exist. Deploy into the workspace's own resource group to use alert-backed mode.
 setting the parameter switches it: the import window is read once more and every alarm in it gets
 a second, rule-created incident. To keep the previous behaviour, pass `IncidentMode=Direct`
 explicitly. See [Incident mode](#incident-mode).
+
+The deployment form now selects **All** statuses by default. If an existing install used a
+narrower status selection, clear **All** and reselect those statuses before redeploying. The ARM
+template defaults remain OPEN only (`ImportOpen=true`, `ImportOnHold=false`, `ImportClosed=false`).
 
 Deployments made before `DeployNewWorkspace` existed stated a pricing tier on the workspace
 resource, and a template overwrites every field it states. If the target workspace was on a
@@ -250,7 +262,9 @@ is kept as it was.
 - **Checkpoint storage account** -- one Standard_LRS account with a single `ImportState` table
   holding one row per company, so the import knows where it left off. Shared-key access is
   disabled; the Logic App reads and writes it with its own managed identity
-- **SOCRadar_Alarms_CL** custom table (optional)
+- **SOCRadar_Alarms_CL** custom table (optional): preserves the full `content` object in `Content`
+  and other alarm fields in `AlarmPayload` and `AlarmDetails`. Oversized values are shortened to
+  fit ingestion limits and `ContentTruncated` marks affected rows.
 - **SOCRadarAuditLog_CL** audit table (optional)
 - **SOCRadar Dashboard** workbook (optional, needs the alarms table): alarms by severity, status and type, open and closed alarms (latest state per alarm), every alarm with its incident number, status and classification (alert-backed mode). The incident panel reads `SecurityAlert` and `SecurityIncident` and stays empty where those tables do not exist yet. The Workbooks page in the Defender portal shows data from the primary workspace only; if this workspace is secondary, query the tables with Advanced hunting instead.
 - **Five hunting queries** under **Microsoft Sentinel > Hunting** (see [Hunting Queries](#hunting-queries))
@@ -296,11 +310,15 @@ with the time the run *started*:
   `InitialLookbackMinutes` (600).
 - Otherwise the gap since the last successful run, plus 15 minutes of overlap, with a floor of
   `max(PollingIntervalMinutes x 6, 60)` minutes and a ceiling of 7 days.
+- Daily imports use at least 1515 minutes on their first run. `Keep` preserves a supported daily
+  schedule, including its start time and time zone; an explicit `Off` or hour replaces it.
 - The first run at or after 09:00 UTC each day, when the last run was before 09:00 UTC, reads at
-  least the last 5 days (7200 minutes) once. Nothing exposes it as a parameter. Measured: a checkpoint
-  rewound 3 days gave a 7200 minute window, not 4335.
-- The row is written only after the run has read every page. A run that dies halfway leaves the
-  window where it was, so nothing is skipped.
+  least the last 5 days (7200 minutes). A capped scan keeps that same window until all pages finish.
+- A completed run writes the checkpoint after reading every page. A capped run stores its window
+  start and continues from it on later runs. If any AlertBacked alarm row or an earlier step for
+  that alarm fails, the checkpoint records the window start and the run fails so the next run retries it.
+  A Direct incident remains if its temporary DCR write fails; its table row is not
+  retried.
 - On a fresh deployment the first write can fail while the role assignment propagates. That is
   recorded in the run history and is not fatal: the window stays on the fallback and the next
   run writes the row.
@@ -487,11 +505,19 @@ leaves them as they were, so switch them off in the portal.
 
 ## Importing closed alarms
 
-With `ImportAllStatuses=false` (default) only OPEN alarms are imported, as active incidents
-through the Microsoft Sentinel connector.
+The ARM template defaults to OPEN alarms (`ImportOpen=true`, `ImportOnHold=false`,
+`ImportClosed=false`). The deployment form selects **All** by default. Clear **All** to use the
+individual controls; select at least one status. All severities are imported.
 
-With `ImportAllStatuses=true` every other status is imported too, as an incident that is created
-already closed with the classification mapped from the alarm status:
+`ImportAllStatuses=true` imports every status without a status filter. Otherwise the selected
+statuses are sent as repeated `status` query parameters. A known status outside the selection
+fails the run without advancing the checkpoint. Unknown status values are retained: AlertBacked
+stores them without an incident, while Direct creates a closed incident classified as Undetermined.
+Missing or null status is treated as OPEN.
+
+Selected ON HOLD alarms open incidents in AlertBacked mode. Selected closed alarms are written to
+`SOCRadar_Alarms_CL` but do not open incidents in AlertBacked mode. In Direct mode, closed alarms
+are created already closed with the classification mapped from the alarm status:
 
 | SOCRadar status | Microsoft Sentinel classification | Classification reason |
 |---|---|---|
@@ -500,8 +526,7 @@ already closed with the classification mapped from the alarm status:
 | `RESOLVED` | `TruePositive` | `SuspiciousActivity` |
 | anything else (e.g. `INVESTIGATING`) | `Undetermined` | none |
 
-These incidents are created closed and are not touched again. SOCRadar is not called again
-for them.
+These Direct incidents are created closed. SOCRadar is never changed by this product.
 
 ## Severity mapping
 

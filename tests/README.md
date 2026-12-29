@@ -21,9 +21,15 @@ shape and never runs a workflow action.
 | `mutate_lookback_bounds.py` | Moves each bound and the clamp in both template copies (6 mutations); the bounds test must fail each one |
 | `test_no_writeback.py` | The deployable template carries one Logic App, every call to SOCRadar is a GET, and no write-back string is left in any template |
 | `../tools/check_parent_subset.py` | Every template is the parent repo's template at `PARENT_SHA` minus the documented differences, so a hand edit or a stale copy shows up |
+| `test_deployment_form.py` | Import form outputs match the ARM parameters, status defaults and schedule choices |
 | `test_management_base_url.py` | No template hardcodes the public-cloud ARM host |
 | `test_hunting_queries.py` | Every column the hunting queries read is one the deployment creates |
 | `test_cross_rg_roles.py` | The cross-RG nested role assignments grant the import identity the same elevated role the same-RG path grants, so IoC enrichment does not silently 403 when the workspace lives in another resource group |
+| `test_checkpoint_window.py` and `test_capped_pagination.py` | Capped scans preserve their original window and stop before the Logic App run limit |
+| `test_alarm_write_failure.py` | Failed AlertBacked row writes hold the checkpoint for retry |
+| `test_alarm_field_loss.py` and `test_alarm_row_size.py` | DCR transforms retain alarm fields and bound rows before ingestion |
+| `test_import_filters.py` and `test_onhold_rules.py` | Selected statuses, including On Hold, match Import and analytics behavior |
+| `test_import_daily_hour.py` | Supported daily schedules survive redeployment and use the configured time zone |
 | `test_import_integrity.py` | The import cannot lose alarms or duplicate incidents silently |
 | `test_incident_dedup.py` | Every `SecurityIncident` query collapses to the newest version of each incident |
 | `test_incident_dedup_projection.py` | The existing-incident page is projected to the fields its consumers read |

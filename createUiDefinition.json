@@ -1,0 +1,589 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/0.1.2-preview/CreateUIDefinition.MultiVm.json#",
+  "handler": "Microsoft.Azure.CreateUIDef",
+  "version": "0.1.2-preview",
+  "parameters": {
+    "config": {
+      "isWizard": true
+    },
+    "basics": [
+      {
+        "name": "basicsIntro",
+        "type": "Microsoft.Common.TextBlock",
+        "visible": true,
+        "options": {
+          "text": "Choose the workspace and enter the SOCRadar API key and company ID."
+        }
+      },
+      {
+        "name": "WorkspaceName",
+        "type": "Microsoft.Common.TextBox",
+        "label": "Workspace name",
+        "toolTip": "Enter the Microsoft Sentinel workspace name. In Defender compatible mode, the workspace must be in the resource group you deploy into.",
+        "constraints": {
+          "required": true,
+          "regex": "^[A-Za-z0-9][A-Za-z0-9-]{2,61}[A-Za-z0-9]$",
+          "validationMessage": "Use 4-63 letters, digits or hyphens. Start and end with a letter or digit."
+        }
+      },
+      {
+        "name": "DeployNewWorkspace",
+        "type": "Microsoft.Common.DropDown",
+        "label": "Create workspace",
+        "toolTip": "Create and enable Microsoft Sentinel on the named workspace if it does not exist. A new workspace is created only in the resource group you deploy into.",
+        "defaultValue": "No",
+        "constraints": {
+          "required": true,
+          "allowedValues": [
+            {
+              "label": "Yes",
+              "value": "true"
+            },
+            {
+              "label": "No",
+              "value": "false"
+            }
+          ]
+        }
+      },
+      {
+        "name": "WorkspaceLocation",
+        "type": "Microsoft.Common.TextBox",
+        "label": "Workspace region (optional)",
+        "toolTip": "Leave empty to use the region above. Enter a region only if the workspace is in a different one.",
+        "placeholder": "Same as the region above",
+        "visible": "[not(bool(basics('DeployNewWorkspace')))]",
+        "constraints": {
+          "required": false,
+          "regex": "^[a-z0-9]*$",
+          "validationMessage": "Use a region name with lowercase letters and digits, for example northeurope."
+        }
+      },
+      {
+        "name": "SocradarApiKey",
+        "type": "Microsoft.Common.PasswordBox",
+        "label": {
+          "password": "SOCRadar API key",
+          "confirmPassword": "Confirm the SOCRadar API key"
+        },
+        "toolTip": "Enter a SOCRadar Company API key.",
+        "options": {
+          "hideConfirmation": true
+        },
+        "constraints": {
+          "required": true,
+          "validationMessage": "Enter the SOCRadar API key."
+        }
+      },
+      {
+        "name": "CompanyId",
+        "type": "Microsoft.Common.TextBox",
+        "label": "Company ID",
+        "toolTip": "Enter the SOCRadar company ID associated with the API key.",
+        "constraints": {
+          "required": true,
+          "validationMessage": "Enter the company ID."
+        }
+      }
+    ],
+    "steps": [
+      {
+        "name": "schedule",
+        "label": "Scheduling",
+        "elements": [
+          {
+            "name": "scheduleIntro",
+            "type": "Microsoft.Common.TextBlock",
+            "visible": true,
+            "options": {
+              "text": "Set when Import runs and how far back the first run looks."
+            }
+          },
+          {
+            "name": "scheduleInfo",
+            "type": "Microsoft.Common.InfoBox",
+            "options": {
+              "icon": "Info",
+              "text": "Keep the current schedule. New setups check every few minutes. Existing daily schedules can stay.\nEvery few minutes. Replaces any daily schedule with checks at the polling interval.\nDaily. Checks every five minutes during the chosen hour. By default, Import skips alarms that SOCRadar reports as closed when it checks."
+            }
+          },
+          {
+            "name": "ImportDailyHour",
+            "type": "Microsoft.Common.DropDown",
+            "label": "Import schedule",
+            "toolTip": "Choose when to check SOCRadar for new alarms.",
+            "defaultValue": "Keep the current schedule (recommended)",
+            "constraints": {
+              "required": true,
+              "allowedValues": [
+                {
+                  "label": "Keep the current schedule (recommended)",
+                  "value": "Keep"
+                },
+                {
+                  "label": "Every few minutes",
+                  "value": "Off"
+                },
+                {
+                  "label": "Daily, during the 00:00 hour",
+                  "value": "0"
+                },
+                {
+                  "label": "Daily, during the 01:00 hour",
+                  "value": "1"
+                },
+                {
+                  "label": "Daily, during the 02:00 hour",
+                  "value": "2"
+                },
+                {
+                  "label": "Daily, during the 03:00 hour",
+                  "value": "3"
+                },
+                {
+                  "label": "Daily, during the 04:00 hour",
+                  "value": "4"
+                },
+                {
+                  "label": "Daily, during the 05:00 hour",
+                  "value": "5"
+                },
+                {
+                  "label": "Daily, during the 06:00 hour",
+                  "value": "6"
+                },
+                {
+                  "label": "Daily, during the 07:00 hour",
+                  "value": "7"
+                },
+                {
+                  "label": "Daily, during the 08:00 hour",
+                  "value": "8"
+                },
+                {
+                  "label": "Daily, during the 09:00 hour",
+                  "value": "9"
+                },
+                {
+                  "label": "Daily, during the 10:00 hour",
+                  "value": "10"
+                },
+                {
+                  "label": "Daily, during the 11:00 hour",
+                  "value": "11"
+                },
+                {
+                  "label": "Daily, during the 12:00 hour",
+                  "value": "12"
+                },
+                {
+                  "label": "Daily, during the 13:00 hour",
+                  "value": "13"
+                },
+                {
+                  "label": "Daily, during the 14:00 hour",
+                  "value": "14"
+                },
+                {
+                  "label": "Daily, during the 15:00 hour",
+                  "value": "15"
+                },
+                {
+                  "label": "Daily, during the 16:00 hour",
+                  "value": "16"
+                },
+                {
+                  "label": "Daily, during the 17:00 hour",
+                  "value": "17"
+                },
+                {
+                  "label": "Daily, during the 18:00 hour",
+                  "value": "18"
+                },
+                {
+                  "label": "Daily, during the 19:00 hour",
+                  "value": "19"
+                },
+                {
+                  "label": "Daily, during the 20:00 hour",
+                  "value": "20"
+                },
+                {
+                  "label": "Daily, during the 21:00 hour",
+                  "value": "21"
+                },
+                {
+                  "label": "Daily, during the 22:00 hour",
+                  "value": "22"
+                },
+                {
+                  "label": "Daily, during the 23:00 hour",
+                  "value": "23"
+                }
+              ]
+            }
+          },
+          {
+            "name": "ImportTimeZone",
+            "type": "Microsoft.Common.DropDown",
+            "label": "Import time zone",
+            "toolTip": "Choose the Windows time zone for the new daily Import hour.",
+            "defaultValue": "GMT Standard Time",
+            "constraints": {
+              "required": true,
+              "allowedValues": [
+                {
+                  "label": "GMT Standard Time",
+                  "value": "GMT Standard Time"
+                },
+                {
+                  "label": "UTC",
+                  "value": "UTC"
+                },
+                {
+                  "label": "W. Europe Standard Time",
+                  "value": "W. Europe Standard Time"
+                },
+                {
+                  "label": "Turkey Standard Time",
+                  "value": "Turkey Standard Time"
+                },
+                {
+                  "label": "Eastern Standard Time",
+                  "value": "Eastern Standard Time"
+                },
+                {
+                  "label": "Pacific Standard Time",
+                  "value": "Pacific Standard Time"
+                }
+              ]
+            },
+            "visible": "[and(not(equals(steps('schedule').ImportDailyHour, 'Keep')), not(equals(steps('schedule').ImportDailyHour, 'Off')))]"
+          },
+          {
+            "name": "PollingIntervalMinutes",
+            "type": "Microsoft.Common.TextBox",
+            "label": "Polling interval (minutes)",
+            "toolTip": "Sets how often Sync runs and how often Import checks when it runs every few minutes.",
+            "defaultValue": "5",
+            "constraints": {
+              "required": true,
+              "regex": "^0*(?:[1-9]|[1-5][0-9]|60)$",
+              "validationMessage": "Enter a whole number from 1 to 60."
+            }
+          },
+          {
+            "name": "InitialLookbackMinutes",
+            "type": "Microsoft.Common.TextBox",
+            "label": "Initial lookback (minutes)",
+            "toolTip": "How far back Import checks before it has a saved run time. Without a saved run time, daily Import looks back at least 1515 minutes.",
+            "defaultValue": "600",
+            "constraints": {
+              "required": true,
+              "regex": "^0*(?:[1-9][0-9]{1,3}|100[0-7][0-9]|10080)$",
+              "validationMessage": "Enter a whole number from 10 to 10080."
+            }
+          }
+        ]
+      },
+      {
+        "name": "incidentImport",
+        "label": "Incident Import",
+        "elements": [
+          {
+            "name": "incidentImportIntro",
+            "type": "Microsoft.Common.TextBlock",
+            "visible": true,
+            "options": {
+              "text": "Choose how incidents are created and how closed incidents sync back."
+            }
+          },
+          {
+            "name": "IncidentMode",
+            "type": "Microsoft.Common.DropDown",
+            "label": "Incident mode",
+            "toolTip": "Defender compatible creates incidents through Microsoft Sentinel analytics rules. Direct (Microsoft Sentinel only) creates them in the Import workflow.",
+            "defaultValue": "Defender compatible",
+            "constraints": {
+              "required": true,
+              "allowedValues": [
+                {
+                  "label": "Direct (Microsoft Sentinel only)",
+                  "value": "Direct"
+                },
+                {
+                  "label": "Defender compatible",
+                  "value": "AlertBacked"
+                }
+              ]
+            }
+          },
+          {
+            "name": "WorkspaceResourceGroup",
+            "type": "Microsoft.Common.TextBox",
+            "label": "Workspace resource group (optional)",
+            "toolTip": "Leave blank to use the deployment resource group. Enter a group only if the workspace is in a different one.",
+            "placeholder": "Same as the resource group above",
+            "visible": "[equals(steps('incidentImport').IncidentMode, 'Direct')]",
+            "constraints": {
+              "required": false,
+              "regex": "^(?!.*\\.$)(?:[\\uD800-\\uDBFF][\\uDC00-\\uDFFF]|[^\\s<>%&\\\\?/\\uD800-\\uDFFF]){0,90}$",
+              "validationMessage": "Use at most 90 characters without whitespace or any of <>%&\\?/. Do not end with a period."
+            }
+          },
+          {
+            "name": "alertBackedWorkspaceGroupInfo",
+            "type": "Microsoft.Common.InfoBox",
+            "visible": "[equals(steps('incidentImport').IncidentMode, 'AlertBacked')]",
+            "options": {
+              "icon": "Info",
+              "text": "The workspace must be in the resource group you deploy into."
+            }
+          },
+          {
+            "name": "statusHeading",
+            "type": "Microsoft.Common.TextBlock",
+            "visible": true,
+            "options": {
+              "text": "Alarm statuses to import (select at least one)"
+            }
+          },
+          {
+            "name": "ImportOpen",
+            "type": "Microsoft.Common.CheckBox",
+            "label": "Open",
+            "toolTip": "Alarms that are open. Open is selected when you clear All.",
+            "visible": "[not(coalesce(steps('incidentImport').ImportAllStatuses, bool('true')))]",
+            "defaultValue": true
+          },
+          {
+            "name": "ImportOnHold",
+            "type": "Microsoft.Common.CheckBox",
+            "label": "On hold",
+            "toolTip": "Alarms being worked: investigating, pending info, legal review, vendor assessment. In Defender compatible mode they open incidents too.",
+            "visible": "[not(coalesce(steps('incidentImport').ImportAllStatuses, bool('true')))]",
+            "defaultValue": false
+          },
+          {
+            "name": "ImportClosed",
+            "type": "Microsoft.Common.CheckBox",
+            "label": "Closed",
+            "toolTip": "Alarms that are done: resolved, false positive, duplicate, processed internally, mitigated, not applicable. Defender compatible stores them in SOCRadar_Alarms_CL without opening incidents, while Direct (Microsoft Sentinel only) creates already-closed incidents.",
+            "visible": "[not(coalesce(steps('incidentImport').ImportAllStatuses, bool('true')))]",
+            "defaultValue": false
+          },
+          {
+            "name": "ImportAllStatuses",
+            "type": "Microsoft.Common.CheckBox",
+            "label": "All",
+            "toolTip": "Import every alarm status. In Defender compatible mode, Open and On hold alarms can open incidents.",
+            "defaultValue": true
+          },
+          {
+            "name": "statusSelectionCheck",
+            "type": "Microsoft.Common.TextBox",
+            "label": "Select at least one alarm status above.",
+            "toolTip": "Select at least one alarm status above.",
+            "visible": "[and(not(coalesce(steps('incidentImport').ImportOpen, bool('true'))), not(steps('incidentImport').ImportOnHold), not(steps('incidentImport').ImportClosed), not(coalesce(steps('incidentImport').ImportAllStatuses, bool('true'))))]",
+            "constraints": {
+              "required": true,
+              "regex": "^$",
+              "validationMessage": "Select at least one alarm status above."
+            }
+          },
+          {
+            "name": "SentinelRoleLevel",
+            "type": "Microsoft.Common.DropDown",
+            "label": "Microsoft Sentinel role",
+            "toolTip": "Choose the workflow role. Responder is sufficient for incident operations. Extract entities assigns Contributor to Import.",
+            "defaultValue": "Responder",
+            "constraints": {
+              "required": true,
+              "allowedValues": [
+                {
+                  "label": "Contributor",
+                  "value": "Contributor"
+                },
+                {
+                  "label": "Responder",
+                  "value": "Responder"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "name": "features",
+        "label": "Additional features",
+        "elements": [
+          {
+            "name": "featuresIntro",
+            "type": "Microsoft.Common.TextBlock",
+            "visible": true,
+            "options": {
+              "text": "Turn optional tables, workbook, audit logging and rules on or off."
+            }
+          },
+          {
+            "name": "EnableAlarmsTable",
+            "type": "Microsoft.Common.DropDown",
+            "label": "Enable alarms table",
+            "toolTip": "Store alarms in Log Analytics. Defender compatible mode always creates the alarms table.",
+            "defaultValue": "Yes",
+            "constraints": {
+              "required": true,
+              "allowedValues": [
+                {
+                  "label": "Yes",
+                  "value": "true"
+                },
+                {
+                  "label": "No",
+                  "value": "false"
+                }
+              ]
+            }
+          },
+          {
+            "name": "TableRetentionDays",
+            "type": "Microsoft.Common.TextBox",
+            "label": "Table retention (days)",
+            "toolTip": "Set the retention period for custom Log Analytics tables.",
+            "defaultValue": "365",
+            "constraints": {
+              "required": true,
+              "regex": "^0*(?:[3-9][0-9]|[1-6][0-9]{2}|7[0-2][0-9]|730)$",
+              "validationMessage": "Enter a whole number from 30 to 730."
+            }
+          },
+          {
+            "name": "EnableWorkbook",
+            "type": "Microsoft.Common.DropDown",
+            "label": "Enable workbook",
+            "toolTip": "Deploy the SOCRadar dashboard workbook.",
+            "defaultValue": "Yes",
+            "constraints": {
+              "required": true,
+              "allowedValues": [
+                {
+                  "label": "Yes",
+                  "value": "true"
+                },
+                {
+                  "label": "No",
+                  "value": "false"
+                }
+              ]
+            }
+          },
+          {
+            "name": "EnableAuditLogging",
+            "type": "Microsoft.Common.DropDown",
+            "label": "Enable audit logging",
+            "toolTip": "Log workflow operations to Log Analytics for auditing.",
+            "defaultValue": "Yes",
+            "constraints": {
+              "required": true,
+              "allowedValues": [
+                {
+                  "label": "Yes",
+                  "value": "true"
+                },
+                {
+                  "label": "No",
+                  "value": "false"
+                }
+              ]
+            }
+          },
+          {
+            "name": "EnableIoCEnrichment",
+            "type": "Microsoft.Common.DropDown",
+            "label": "Extract entities",
+            "toolTip": "In Direct (Microsoft Sentinel only), add IP, domain and URL entities to incidents through bookmarks. Import needs Microsoft Sentinel Contributor. Defender compatible analytics rules map entities automatically.",
+            "defaultValue": "Yes",
+            "constraints": {
+              "required": true,
+              "allowedValues": [
+                {
+                  "label": "Yes",
+                  "value": "true"
+                },
+                {
+                  "label": "No",
+                  "value": "false"
+                }
+              ]
+            }
+          },
+          {
+            "name": "EnableCredentialRule",
+            "type": "Microsoft.Common.DropDown",
+            "label": "Enable credential rule",
+            "toolTip": "In Defender compatible mode, create incidents for credential and botnet alarms.",
+            "defaultValue": "Yes",
+            "constraints": {
+              "required": true,
+              "allowedValues": [
+                {
+                  "label": "Yes",
+                  "value": "true"
+                },
+                {
+                  "label": "No",
+                  "value": "false"
+                }
+              ]
+            }
+          },
+          {
+            "name": "DeploySampleAutomationRules",
+            "type": "Microsoft.Common.DropDown",
+            "label": "Deploy sample automation rules",
+            "toolTip": "In Defender compatible mode, deploy two example rules for phishing and suspicious domain incidents.",
+            "defaultValue": "No",
+            "constraints": {
+              "required": true,
+              "allowedValues": [
+                {
+                  "label": "Yes",
+                  "value": "true"
+                },
+                {
+                  "label": "No",
+                  "value": "false"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    ],
+    "outputs": {
+      "WorkspaceName": "[basics('WorkspaceName')]",
+      "DeployNewWorkspace": "[bool(basics('DeployNewWorkspace'))]",
+      "WorkspaceLocation": "[if(or(bool(basics('DeployNewWorkspace')), empty(basics('WorkspaceLocation'))), location(), basics('WorkspaceLocation'))]",
+      "WorkspaceResourceGroup": "[if(or(not(equals(steps('incidentImport').IncidentMode, 'Direct')), empty(steps('incidentImport').WorkspaceResourceGroup)), resourceGroup().name, steps('incidentImport').WorkspaceResourceGroup)]",
+      "SocradarApiKey": "[basics('SocradarApiKey')]",
+      "CompanyId": "[basics('CompanyId')]",
+      "ImportDailyHour": "[steps('schedule').ImportDailyHour]",
+      "ImportTimeZone": "[if(and(not(equals(steps('schedule').ImportDailyHour, 'Keep')), not(equals(steps('schedule').ImportDailyHour, 'Off'))), steps('schedule').ImportTimeZone, 'GMT Standard Time')]",
+      "PollingIntervalMinutes": "[int(steps('schedule').PollingIntervalMinutes)]",
+      "InitialLookbackMinutes": "[int(steps('schedule').InitialLookbackMinutes)]",
+      "IncidentMode": "[steps('incidentImport').IncidentMode]",
+      "ImportOpen": "[if(coalesce(steps('incidentImport').ImportAllStatuses, bool('true')), bool('false'), coalesce(steps('incidentImport').ImportOpen, bool('true')))]",
+      "ImportOnHold": "[if(coalesce(steps('incidentImport').ImportAllStatuses, bool('true')), bool('false'), coalesce(steps('incidentImport').ImportOnHold, bool('false')))]",
+      "ImportClosed": "[if(coalesce(steps('incidentImport').ImportAllStatuses, bool('true')), bool('false'), coalesce(steps('incidentImport').ImportClosed, bool('false')))]",
+      "ImportAllStatuses": "[coalesce(steps('incidentImport').ImportAllStatuses, bool('true'))]",
+      "SentinelRoleLevel": "[steps('incidentImport').SentinelRoleLevel]",
+      "EnableAlarmsTable": "[bool(steps('features').EnableAlarmsTable)]",
+      "TableRetentionDays": "[int(steps('features').TableRetentionDays)]",
+      "EnableWorkbook": "[bool(steps('features').EnableWorkbook)]",
+      "EnableAuditLogging": "[bool(steps('features').EnableAuditLogging)]",
+      "EnableIoCEnrichment": "[bool(steps('features').EnableIoCEnrichment)]",
+      "EnableCredentialRule": "[bool(steps('features').EnableCredentialRule)]",
+      "DeploySampleAutomationRules": "[bool(steps('features').DeploySampleAutomationRules)]"
+    }
+  }
+}

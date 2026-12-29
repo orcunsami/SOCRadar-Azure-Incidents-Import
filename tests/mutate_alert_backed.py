@@ -13,10 +13,14 @@ import os
 import subprocess
 import sys
 
-REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from arm_query import render  # noqa: E402
+
+REPO = os.environ.get("ALERT_BACKED_TEST_REPO") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ROOT = os.path.join(REPO, "azuredeploy.json")
 IMPORT = os.path.join(REPO, "Playbooks", "SOCRadar-Alarm-Import", "azuredeploy.json")
-TEST = os.path.join(REPO, "tests", "test_alert_backed_mode.py")
+SYNC = os.path.join(REPO, "Playbooks", "SOCRadar-Alarm-Sync", "azuredeploy.json")
+TEST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_alert_backed_mode.py")
 
 
 def find(actions, name):
@@ -37,7 +41,7 @@ def workflow(template, kind):
         if resource["type"] != "Microsoft.Logic/workflows":
             continue
         actions = resource["properties"]["definition"]["actions"]
-        if kind == "import" and "Pagination_Loop" in actions:
+        if (kind == "import" and "Pagination_Loop" in actions) or (kind == "sync" and "For_Each_Incident" in actions):
             return resource
 
 
@@ -81,13 +85,6 @@ def m_credential_switch_ignored(t):
     for r in all_rules(t):
         if "Credential" in r["properties"]["query"].split("| where AlarmCategory == ")[1][:14]:
             r["properties"]["enabled"] = True
-
-
-def m_dcr_drops_a_key(t):
-    for res in t["resources"]:
-        if res["type"] == "Microsoft.Insights/dataCollectionRules" and "AlarmsDcrName" in res["name"]:
-            for flow in res["properties"]["dataFlows"]:
-                flow["transformKql"] = flow["transformKql"].replace(", 'computer_name', AlarmPayload['content']['computer_name']", "")
 
 
 def m_title_uses_entity_column(t):
@@ -290,6 +287,17 @@ def m_rule_deployment_unconditional(t):
     nested["condition"] = "[true()]"
 
 
+def m_sync_reads_unresolved_id(t):
+    actions = workflow(t, "sync")["properties"]["definition"]["actions"]
+    update = find(actions, "Update_SOCRadar_Status")
+    update["inputs"]["body"] = json.loads(json.dumps(update["inputs"]["body"]).replace("Resolve_Alarm_ID", "Extract_Alarm_ID"))
+
+
+def m_sync_skips_resolver(t):
+    actions = workflow(t, "sync")["properties"]["definition"]["actions"]
+    find(actions, "Check_If_Closed_And_Not_Synced")["runAfter"] = {"Check_Has_Synced_Tag": ["Succeeded"]}
+
+
 def m_rule_description_plain(t):
     r, _ = rule(t)
     r["properties"]["alertDetailsOverride"]["alertDescriptionFormat"] = "{{AlarmText}}"
@@ -300,12 +308,28 @@ def m_rule_marker_renamed(t):
     r["properties"]["query"] = r["properties"]["query"].replace("SOCRadar severity: ", "Severity: ")
 
 
+def m_rank_reads_labels_only(t):
+    actions = workflow(t, "sync")["properties"]["definition"]["actions"]
+    rank = find(actions, "Rank_SOCRadar_Severity")
+    rank["inputs"] = rank["inputs"].replace("Resolve_SOCRadar_Severity", "Extract_SOCRadar_Severity")
 
 
+def m_description_skips_critical(t):
+    actions = workflow(t, "sync")["properties"]["definition"]["actions"]
+    reader = find(actions, "Severity_From_Description")
+    reader["inputs"] = reader["inputs"].replace("'SOCRadar severity: CRITICAL'), 'CRITICAL'", "'SOCRadar severity: CRITICAL'), 'HIGH'")
 
 
+def m_resolve_prefers_description(t):
+    actions = workflow(t, "sync")["properties"]["definition"]["actions"]
+    find(actions, "Resolve_SOCRadar_Severity")["inputs"] = (
+        "@if(empty(outputs('Severity_From_Description')), outputs('Extract_SOCRadar_Severity'), "
+        "outputs('Severity_From_Description'))")
 
 
+def m_sync_reads_any_url(t):
+    actions = workflow(t, "sync")["properties"]["definition"]["actions"]
+    find(actions, "Filter_Alarm_Url_Entities")["inputs"]["where"] = "@equals(item()?['kind'], 'Url')"
 
 
 def m_entity_mapping_dropped(t):
@@ -320,15 +344,13 @@ def m_ioc_enrichment_hard_fail(t):
 
 def m_ioc_column_wrong_index(t):
     actions = workflow(t, "import")["properties"]["definition"]["actions"]
-    find(actions, "Ingest_Alarm_Row")["inputs"]["body"][0]["IoCIp1"] = (
+    find(actions, "Compose_Alert_Alarm_Row")["inputs"]["IoCIp1"] = (
         "@{coalesce(outputs('Parse_AlertBacked_IoC_Arrays')?['ips']?[1], '')}")
 
 
 def m_description_pipe_table(t):
     r, _ = rule(t)
-    q = r["properties"]["query"]
-    r["properties"]["query"] = q.replace('strcat("Content:\\n\\n", strcat_array(array_slice(ContentRows, 0, 5), "\\n\\n"))',
-                                         'strcat("Content:\\n\\n| Field | Value |\\n|---|---|\\n", strcat_array(ContentRows, "\\n"))')
+    r["properties"]["query"] = r["properties"]["query"].replace('Content:\\n\\n', 'Content:\\n\\n| Field | Value |\\n|---|---|\\n')
 
 
 def m_description_link_glued(t):
@@ -360,9 +382,8 @@ def m_five_minute_runs(t):
 
 def m_description_html_escape(t):
     r, _ = rule(t)
-    q = r["properties"]["query"]
-    r["properties"]["query"] = q.replace('| extend DetailsMarkdown = trim(@"\\s", replace_string(replace_string(substring(AlarmText, 0, 1500), "\\r", ""), "\\n", " "))',
-                                         '| extend DetailsMarkdown = trim(@"\\s", replace_string(replace_string(replace_string(replace_string(substring(AlarmText, 0, 1500), "\\r", ""), "\\n", " "), "<", "&lt;"), "*", "\\\\*"))')
+    r["properties"]["query"] = r["properties"]["query"].replace('coalesce(AlarmText, "No details")',
+                                          'replace_string(AlarmText, "<", "&lt;")')
 
 
 def m_dns_from_regex_domain(t):
@@ -373,16 +394,72 @@ def m_dns_from_regex_domain(t):
                 fm["columnName"] = "IoCDomain1"
 
 
-def m_content_uncapped(t):
+def m_content_capped(t):
     r, _ = rule(t)
-    r["properties"]["query"] = r["properties"]["query"].replace("array_slice(ContentRows, 0, 5)", "ContentRows")
+    r["properties"]["query"] = r["properties"]["query"].replace("strcat_array(ContentRows,", "strcat_array(array_slice(ContentRows, 0, 5),")
 
 
-def m_phishing_domain_not_ingested(t):
-    for res in t["resources"]:
-        if res["type"] == "Microsoft.Insights/dataCollectionRules" and "AlarmsDcrName" in res["name"]:
-            for flow in res["properties"]["dataFlows"]:
-                flow["transformKql"] = flow["transformKql"].replace(", 'phishing_domain', AlarmPayload['content']['phishing_domain']", "")
+def m_content_legacy_only(t):
+    r, _ = rule(t)
+    r["properties"]["query"] = r["properties"]["query"].replace('coalesce(column_ifexists("Content", dynamic({})), dynamic({}))', 'dynamic({})')
+
+
+def m_content_duplicates(t):
+    r, _ = rule(t)
+    r["properties"]["query"] = r["properties"]["query"].replace('| where toint(Entry.s) == FirstSource', '')
+
+
+def m_content_empty_dropped(t):
+    r, _ = rule(t)
+    r["properties"]["query"] = r["properties"]["query"].replace('summarize ContentRows = make_list(Row))', 'summarize ContentRows = make_list(Row) by FieldKey)')
+
+
+def m_content_long_first(t):
+    r, _ = rule(t)
+    r["properties"]["query"] = r["properties"]["query"].replace('string_size(Row) asc', 'string_size(Row) desc')
+
+
+def m_content_flat_details(t):
+    r, _ = rule(t)
+    r["properties"]["query"] = r["properties"]["query"].replace('coalesce(AlarmText, "No details")', 'replace_string(AlarmText, "\\n", " ")')
+
+
+def m_content_single_break_pass(t):
+    r, _ = rule(t)
+    hard_break = r'| extend DescriptionBody = replace_regex(DescriptionBody, @"([^ \n]) ?\n([^\n])", strcat(@"\1  ", "\n", @"\2"))'
+    r["properties"]["query"] = r["properties"]["query"].replace(hard_break + "\n", "", 1)
+
+
+def m_content_unreserved_suffix(t):
+    r, _ = rule(t)
+    r["properties"]["query"] = r["properties"]["query"].replace('5000 - string_size(DescriptionSuffix)', '5000')
+
+
+def m_content_wrong_byte_count(t):
+    r, _ = rule(t)
+    r["properties"]["query"] = r["properties"]["query"].replace('Codepoint < 65536, 3, 4', 'Codepoint < 65536, 1, 1')
+
+
+def m_content_lists_json(t):
+    r, _ = rule(t)
+    r["properties"]["query"] = r["properties"]["query"].replace(
+        'strcat_array(Items, iff(Objects > 0, " / ", ", "))', 'tostring(FieldValue)')
+
+
+def m_content_object_json(t):
+    r, _ = rule(t)
+    r["properties"]["query"] = r["properties"]["query"].replace('strcat_array(Parts, "; ")', 'tostring(Item)')
+
+
+def m_content_objects_wrong_separator(t):
+    r, _ = rule(t)
+    r["properties"]["query"] = r["properties"]["query"].replace('iff(Objects > 0, " / ", ", ")', '", "')
+
+
+def m_content_value_punctuation(t):
+    r, _ = rule(t)
+    r["properties"]["query"] = r["properties"]["query"].replace('tostring(Item[ObjectKey])',
+                                          'replace_string(tostring(Item[ObjectKey]), ",", ";")')
 
 
 def m_monitored_asset_dropped(t):
@@ -398,12 +475,82 @@ def m_domain_from_payload_only(t):
 
 def m_content_domain_from_payload(t):
     r, _ = rule(t)
-    r["properties"]["query"] = r["properties"]["query"].replace("pack('Suspicious Domain', SuspiciousDomain,", "pack('Suspicious Domain', AlarmPayload['phishing_domain'],")
+    r["properties"]["query"] = r["properties"]["query"].replace("pack('Suspicious Domain', SuspiciousDomain,", "pack('Suspicious Domain', AlarmFields['phishing_domain'],")
 
 
 def m_domain_regex_greedy(t):
     r, _ = rule(t)
     r["properties"]["query"] = r["properties"]["query"].replace('Phishing Domain:\\s*([^\\s,;]+\\.[^\\s,;]+)', 'Phishing Domain:\\s*(\\S+)')
+
+
+def m_tactics_column_unset(t):
+    r, _ = rule(t)
+    r["properties"]["alertDetailsOverride"].pop("alertTacticsColumnName", None)
+
+
+def m_rule_tactics_emptied(t):
+    r, _ = rule(t)
+    if "AlarmTactics" in r["properties"]["query"]:
+        r["properties"]["tactics"] = []
+
+
+def m_rule_tactic_dropped_for_technique(t):
+    r, _ = rule(t)
+    if "AlarmTactics" in r["properties"]["query"]:
+        r["properties"]["tactics"] = [x for x in r["properties"]["tactics"] if x != "Exfiltration"]
+
+
+def m_tactics_column_not_projected(t):
+    r, _ = rule(t)
+    r["properties"]["query"] = r["properties"]["query"].replace("AlarmCategory, AlarmTactics, AlarmTechniques, MonitoredAsset", "AlarmCategory, AlarmTechniques, MonitoredAsset")
+
+
+def m_tactics_branch_dropped(t):
+    r, _ = rule(t)
+    r["properties"]["query"] = r["properties"]["query"].replace('    AlarmMainType =~ "Surface Web Monitoring", "Reconnaissance,Exfiltration",\n', "")
+
+
+def m_tactics_wrong_for_type(t):
+    r, _ = rule(t)
+    r["properties"]["query"] = r["properties"]["query"].replace('("Botnet", "Deep&Dark Web Monitoring"), "CredentialAccess"', '("Botnet", "Deep&Dark Web Monitoring"), "Discovery"')
+
+
+def m_tactics_column_on_typed_rule(t):
+    r, _ = rule(t)
+    if "AlarmTactics" not in r["properties"]["query"]:
+        r["properties"]["alertDetailsOverride"]["alertTacticsColumnName"] = "AlarmTactics"
+
+
+def m_techniques_property_dropped(t):
+    r, _ = rule(t)
+    r["properties"]["alertDetailsOverride"].pop("alertDynamicProperties", None)
+
+
+def m_techniques_column_renamed(t):
+    r, _ = rule(t)
+    d = r["properties"]["alertDetailsOverride"]
+    if "alertDynamicProperties" in d:
+        d["alertDynamicProperties"][0]["value"] = "AlarmTechnique"
+
+
+def m_technique_wrong_tactic(t):
+    r, _ = rule(t)
+    r["properties"]["query"] = r["properties"]["query"].replace("AlarmMainType =~ \"Botnet\", '[\"T1555\",\"T1056\"]'", "AlarmMainType =~ \"Botnet\", '[\"T1555\",\"T1567\"]'")
+
+
+def m_techniques_not_projected(t):
+    r, _ = rule(t)
+    r["properties"]["query"] = r["properties"]["query"].replace("AlarmTactics, AlarmTechniques, MonitoredAsset", "AlarmTactics, MonitoredAsset")
+
+
+def m_techniques_branch_dropped(t):
+    r, _ = rule(t)
+    r["properties"]["query"] = r["properties"]["query"].replace("    AlarmMainType =~ \"Threat Hunting\", '[\"T1566\",\"T1071\"]',\n", "")
+
+
+def m_techniques_comma_list(t):
+    r, _ = rule(t)
+    r["properties"]["query"] = r["properties"]["query"].replace("'[\"T1566\",\"T1071\"]'", '"T1566,T1071"')
 
 
 MUTATIONS = [
@@ -413,7 +560,7 @@ MUTATIONS = [
     ("alarm date not projected", (ROOT, IMPORT), q_replace("Status, AlarmDate, AlarmUrl", "Status, AlarmUrl")),
     ("alarm text not projected", (ROOT, IMPORT), q_replace("Title, AlarmText, AlarmDescription", "Title, AlarmDescription")),
     ("phishing domain fallback lost", (ROOT, IMPORT), q_replace("coalesce(extract(@\"Phishing Domain:", "strcat(extract(@\"Phishing Domain:")),
-    ("CVE priority swapped", (ROOT, IMPORT), q_replace("CveId = coalesce(tostring(AlarmPayload['cve_id']),", "CveId = strcat(tostring(AlarmPayload['cve_id']),")),
+    ("CVE priority swapped", (ROOT, IMPORT), q_replace("CveId = coalesce(tostring(AlarmFields['cve_id']),", "CveId = strcat(tostring(AlarmFields['cve_id']),")),
     ("CVE in the alarm text not read", (ROOT, IMPORT), q_replace("extract(@\"(CVE-[0-9]{4}-[0-9]{4,})\", 1, AlarmText)", "''")),
     ("affected domain keeps its case", (ROOT, IMPORT), q_replace("AffectedDomain = tolower(", "AffectedDomain = (")),
     ("device country keeps the blank placeholder", (ROOT, IMPORT), q_replace("DeviceCountry = trim(@\"[\\s\\-]+\", ", "DeviceCountry = (")),
@@ -432,9 +579,9 @@ MUTATIONS = [
     ("blank trim keeps the hyphen placeholder", (ROOT, IMPORT), q_replace('@"[\\s\\-]+"', '@"[\\s]+"')),
     ("machine info needs both machine and IP", (ROOT, IMPORT), q_replace("isnotempty(MachineName) or isnotempty(DeviceIp)", "isnotempty(MachineName) and isnotempty(DeviceIp)")),
     ("trailing dot is not trimmed from the domain", (ROOT, IMPORT), q_replace('trim_end(@"[.,;]+", ', "(")),
-    ("matched assets dumped as JSON", (ROOT, IMPORT), q_replace('iff(gettype(AlarmPayload[\'matched_asset\']) == "array", strcat_array(AlarmPayload[\'matched_asset\'], ", "), tostring(AlarmPayload[\'matched_asset\']))', "tostring(AlarmPayload['matched_asset'])")),
+    ("matched assets dumped as JSON", (ROOT, IMPORT), q_replace('iff(gettype(AlarmFields[\'matched_asset\']) == "array", strcat_array(AlarmFields[\'matched_asset\'], ", "), tostring(AlarmFields[\'matched_asset\']))', "tostring(AlarmFields['matched_asset'])")),
     ("PII channel renamed", (ROOT, IMPORT), q_replace('"PII Exposure", "PII"', '"PII Exposure", "Other"')),
-    ("leak link prefers the repository link", (ROOT, IMPORT), q_replace("coalesce(tostring(AlarmPayload['content_link']), tostring(AlarmPayload['source_link']), tostring(AlarmPayload['repository_url']))", "coalesce(tostring(AlarmPayload['repository_url']), tostring(AlarmPayload['content_link']), tostring(AlarmPayload['source_link']))")),
+    ("leak link prefers the repository link", (ROOT, IMPORT), q_replace("coalesce(tostring(AlarmFields['content_link']), tostring(AlarmFields['source_link']), tostring(AlarmFields['repository_url']))", "coalesce(tostring(AlarmFields['repository_url']), tostring(AlarmFields['content_link']), tostring(AlarmFields['source_link']))")),
     ("affected domain wants a 9 letter TLD", (ROOT, IMPORT), q_replace("[A-Za-z]{2,})", "[A-Za-z]{9,})")),
     ("free text cap is 1200", (ROOT, IMPORT), q_replace(", 0, 120)", ", 0, 1200)")),
     ("title label column not projected", (ROOT, IMPORT), q_replace("SuspiciousDomain, SuspiciousDomainLabel,", "SuspiciousDomain,")),
@@ -445,12 +592,15 @@ MUTATIONS = [
     ("catch-all gets a new rule id", (ROOT, IMPORT), m_catch_all_new_guid),
     ("automation rule omits one rule id", (ROOT, IMPORT), m_automation_omits_one_rule),
     ("credential switch is ignored", (ROOT, IMPORT), m_credential_switch_ignored),
-    ("DCR drops a payload key a rule reads", (ROOT,), m_dcr_drops_a_key),
     ("title placeholder is the entity column", (ROOT, IMPORT), m_title_uses_entity_column),
     ("credential rule copies the exposed credential", (ROOT, IMPORT), m_credential_copies_secret),
     ("credential origin keys on the word Machine", (ROOT, IMPORT), m_origin_by_machine_word),
     ("leak entity may be a SOCRadar link", (ROOT, IMPORT), m_leak_url_any),
     ("query exceeds the platform limit", (ROOT, IMPORT), m_query_too_long),
+    ("one rule opens a whole list", (ROOT, IMPORT),
+     q_replace('array_slice(FieldValue, 0, 199)', 'FieldValue')),
+    ("one rule opens every object key", (ROOT, IMPORT),
+     q_replace('array_slice(bag_keys(Item), 0, 199)', 'bag_keys(Item)')),
     ("IncidentMode defaults to Direct again", (ROOT, IMPORT), m_default_direct),
     ("rule windows on TimeGenerated", (ROOT, IMPORT), m_timegenerated_window),
     ("closed alarms become incidents", (ROOT, IMPORT), m_closed_alarms_alert),
@@ -475,8 +625,14 @@ MUTATIONS = [
     ("rules deployed only in AlertBacked (switch back leaves them on)", (ROOT, IMPORT), m_rules_only_deployed_in_alert_backed),
     ("rules deployed into an external workspace", (ROOT, IMPORT), m_rules_deploy_into_external_workspace),
     ("sample automation rules ignore the mode", (ROOT, IMPORT), m_sample_ignores_mode),
+    ("Sync sends unresolved id", (ROOT, SYNC), m_sync_reads_unresolved_id),
+    ("Sync skips the resolver", (ROOT, SYNC), m_sync_skips_resolver),
+    ("Sync reads any URL entity", (ROOT, SYNC), m_sync_reads_any_url),
     ("rule description drops the marker", (ROOT, IMPORT), m_rule_description_plain),
     ("rule marker text renamed", (ROOT, IMPORT), m_rule_marker_renamed),
+    ("rank reads labels only", (ROOT, SYNC), m_rank_reads_labels_only),
+    ("description reader maps CRITICAL wrong", (ROOT, SYNC), m_description_skips_critical),
+    ("resolver prefers description", (ROOT, SYNC), m_resolve_prefers_description),
     ("entity mapping dropped", (ROOT, IMPORT), m_entity_mapping_dropped),
     ("IoC enrichment hard-fails ingest", (ROOT, IMPORT), m_ioc_enrichment_hard_fail),
     ("description goes back to a pipe table", (ROOT, IMPORT), m_description_pipe_table),
@@ -485,23 +641,68 @@ MUTATIONS = [
     ("rows are not held back before alerting", (ROOT, IMPORT), m_no_holdback),
     ("description escapes markdown again", (ROOT, IMPORT), m_description_html_escape),
     ("DNS entity is the regex-found domain again", (ROOT, IMPORT), m_dns_from_regex_domain),
-    ("Content block lists every field", (ROOT, IMPORT), m_content_uncapped),
+    ("Content block capped at five fields", (ROOT, IMPORT), m_content_capped),
+    ("Content column ignored", (ROOT, IMPORT), m_content_legacy_only),
+    ("Content duplicate field labels", (ROOT, IMPORT), m_content_duplicates),
+    ("planted severity marker kept", (ROOT, IMPORT), q_replace('(?i)(socradar severity):+', '(?i)(zzz):+')),
+    ("planted marker matched case-sensitively", (ROOT, IMPORT), q_replace('(?i)(socradar severity):+', '(socradar severity):+')),
+    ("similar Content keys merged", (ROOT, IMPORT), q_replace('| summarize Entries = make_list(bag_pack("s", SourceOrder, "r", Row)), FirstSource = min(SourceOrder) by FieldKey', '| summarize arg_min(SourceOrder, *) by FieldKey')),
+    ("fallback list entries kept even when empty", (ROOT, IMPORT), q_replace('where SourceOrder == 0 or (isnotempty(trim(@"\\s", tostring(Item))) and tostring(Item) !in ("{}", "[]"))', '')),
+    ("present empty Content fields dropped", (ROOT, IMPORT), q_replace('where SourceOrder == 0 or (isnotempty(trim(@"\\s", tostring(FieldValue)))', 'where (isnotempty(trim(@"\\s", tostring(FieldValue)))')),
+    ("emptied list keeps its label", (ROOT, IMPORT), q_replace('| where array_length(Items) > 0', '')),
+    ("non-object Content lost", (ROOT, IMPORT), q_replace('bag_pack("content", ParsedContent)', 'dynamic({})')),
+    ("empty Content drops alarm", (ROOT, IMPORT), m_content_empty_dropped),
+    ("description masks nested fields", (ROOT, IMPORT), q_replace(
+        'Bag[ContentKey], Label', 'bag_remove_keys(Bag[ContentKey], dynamic(["api_key"])), Label')),
+    ("new nested payload fields ignored", (ROOT, IMPORT), q_replace(
+        "bag_merge(AlarmPayload['content'], AlarmPayload)", "AlarmPayload")),
+    ("long Content first", (ROOT, IMPORT), m_content_long_first),
+    ("Details line breaks flattened", (ROOT, IMPORT), m_content_flat_details),
+    ("Details CRLF left untouched", (ROOT, IMPORT), q_replace(r'replace_string(DescriptionBody, "\r\n", "\n")', 'DescriptionBody')),
+    ("adjacent one-character lines lose hard breaks", (ROOT, IMPORT), m_content_single_break_pass),
+    ("the budget cut leaves a partial blank line", (ROOT, IMPORT), q_replace(r'trim_end(@"\n+", substring(DescriptionBody, 0, toint(KeepChars)))', 'substring(DescriptionBody, 0, toint(KeepChars))')),
+    ("suffix bytes not reserved", (ROOT, IMPORT), m_content_unreserved_suffix),
+    ("multi-byte characters undercounted", (ROOT, IMPORT), m_content_wrong_byte_count),
+    ("list rendered as raw JSON", (ROOT, IMPORT), m_content_lists_json),
+    ("object rendered as raw JSON", (ROOT, IMPORT), m_content_object_json),
+    ("object list uses wrong separator", (ROOT, IMPORT), m_content_objects_wrong_separator),
+    ("object value punctuation modified", (ROOT, IMPORT), m_content_value_punctuation),
     ("Content domain read from the payload key", (ROOT, IMPORT), m_content_domain_from_payload),
     ("domain no longer read from the alarm text", (ROOT, IMPORT), m_domain_from_payload_only),
     ("phishing domain regex takes a comma list whole", (ROOT, IMPORT), m_domain_regex_greedy),
-    ("phishing domain not ingested", (ROOT,), m_phishing_domain_not_ingested),
     ("monitored asset dropped from custom details", (ROOT, IMPORT), m_monitored_asset_dropped),
     ("rule runs every 5 minutes again", (ROOT, IMPORT), m_five_minute_runs),
     ("alerted-AlarmId read uses the flat shape", (ROOT, IMPORT), m_dedup_flat_custom_details),
     ("IoC column reads wrong index", (ROOT, IMPORT), m_ioc_column_wrong_index),
+    ("catch-all tactics column no longer passed to the alert", (ROOT, IMPORT), m_tactics_column_unset),
+    ("catch-all fallback tactics emptied", (ROOT, IMPORT), m_rule_tactics_emptied),
+    ("catch-all keeps a technique without its tactic", (ROOT, IMPORT), m_rule_tactic_dropped_for_technique),
+    ("AlarmTactics not projected", (ROOT, IMPORT), m_tactics_column_not_projected),
+    ("a main type loses its tactics branch", (ROOT, IMPORT), m_tactics_branch_dropped),
+    ("a main type gets the wrong tactic", (ROOT, IMPORT), m_tactics_wrong_for_type),
+    ("typed rule starts reading the tactics column", (ROOT, IMPORT), m_tactics_column_on_typed_rule),
+    ("catch-all no longer maps AlarmTechniques to the alert", (ROOT, IMPORT), m_techniques_property_dropped),
+    ("technique mapping points at a misspelt column", (ROOT, IMPORT), m_techniques_column_renamed),
+    ("a main type gets a technique of another tactic", (ROOT, IMPORT), m_technique_wrong_tactic),
+    ("AlarmTechniques not projected", (ROOT, IMPORT), m_techniques_not_projected),
+    ("techniques written as a comma list again (alert Techniques stays empty)", (ROOT, IMPORT), m_techniques_comma_list),
+    ("a main type loses its techniques branch", (ROOT, IMPORT), m_techniques_branch_dropped),
 ]
 
 
-def main():
+# This child contains only the Import workflow. Skip parent mutations that
+# target the separate Sync workflow.
+MUTATIONS = [
+    mutation for mutation in MUTATIONS
+    if SYNC not in mutation[1]
+    and not any(term in mutation[0].lower() for term in ("tactics", "technique"))
+]
+
+def main(shard_index=0, shard_count=1):
     import inspect
     blind = []
     total = 0
-    for name, paths, mutate in MUTATIONS:
+    for name, paths, mutate in MUTATIONS[shard_index::shard_count]:
         scoped = "rule(t)" in inspect.getsource(mutate)
         bit = 0
         for index in (range(len(CATS)) if scoped else [0]):
@@ -512,6 +713,8 @@ def main():
                 changed = False
                 for p in paths:
                     template = json.loads(originals[p])
+                    for r in (all_rules(template) if any(x.get("name") == "deploy-alert-backed-rule" for x in template["resources"]) else []):  # mutations edit the query text; render the ImportOnHold=false form first
+                        r["properties"]["query"] = render(r["properties"]["query"], False)
                     before = json.dumps(template, sort_keys=True)
                     mutate(template)
                     changed = changed or json.dumps(template, sort_keys=True) != before
@@ -521,11 +724,13 @@ def main():
                     continue  # the mutation has nothing to bite on in this rule
                 total += 1
                 bit += 1
+                failed = False
                 try:
                     result = subprocess.run([sys.executable, TEST], cwd=REPO, capture_output=True, text=True,
                                             timeout=60, env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
-                    # A crash also exits 1; only the test's own verdict line counts as a catch.
-                    rc = result.returncode if "CHECK FAILED" in result.stdout or result.returncode == 0 else 125
+                    rc = result.returncode
+                    # Only the test's own failure banner counts as caught: a traceback or a timeout also exits non-zero.
+                    failed = rc == 1 and "ALERT-BACKED MODE CHECK FAILED" in result.stdout
                 except subprocess.TimeoutExpired:
                     rc = 124
             finally:
@@ -535,8 +740,8 @@ def main():
             if rc == 0:
                 print("BLIND  %-52s test still passed" % label)
                 blind.append(label)
-            elif rc == 125:
-                print("CRASH  %-52s the test crashed instead of failing" % label)
+            elif not failed:
+                print("CRASH  %-52s the test died (rc %d) without its failure banner" % (label, rc))
                 blind.append(label + " (crash)")
             else:
                 print("caught %-52s" % label)
@@ -548,4 +753,16 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--shard", default="1/1", help="one-based shard index/count; use an isolated test root per shard")
+    args = parser.parse_args()
+    try:
+        index, count = map(int, args.shard.split("/"))
+        if not 1 <= index <= count:
+            raise ValueError
+    except ValueError:
+        parser.error("--shard must be INDEX/COUNT with 1 <= INDEX <= COUNT")
+    if count > 1 and not os.environ.get("ALERT_BACKED_TEST_REPO"):
+        parser.error("sharded mutation requires an isolated ALERT_BACKED_TEST_REPO")
+    sys.exit(main(index - 1, count))

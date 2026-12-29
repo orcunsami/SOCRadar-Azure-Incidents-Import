@@ -77,6 +77,9 @@ jobs:
       - name: Templates are the parent's templates minus the documented differences
         run: python3 tools/check_parent_subset.py
 
+      - name: Deployment form matches Import parameters and defaults
+        run: python3 tests/test_deployment_form.py
+
       - name: ARM host comes from environment(), never a literal
         run: python3 tests/test_management_base_url.py
 
@@ -88,6 +91,47 @@ jobs:
 
       - name: The once-a-day rescan and the User-Agent behave as specified
         run: python3 tests/test_daily_rescan.py
+
+      - name: A capped run keeps its original checkpoint window
+        run: python3 tests/test_checkpoint_window.py
+
+      - name: Capped paging stops cleanly before the Logic App run limit
+        run: python3 tests/test_capped_pagination.py
+
+      - name: Capped paging and checkpoint mutations are caught
+        run: |
+          python3 tests/mutate_capped_pagination.py
+          python3 tests/mutate_checkpoint_window.py
+
+      - name: Alarm row write failures hold the checkpoint
+        run: python3 tests/test_alarm_write_failure.py
+
+      - name: Alarm write and daily-rescan mutations are caught
+        run: |
+          python3 tests/mutate_alarm_write_failure.py
+          python3 tests/mutate_daily_rescan.py
+
+      - name: Alarm rows preserve fields and stay within ingestion limits
+        run: |
+          python3 tests/test_alarm_field_loss.py
+          python3 tests/test_alarm_row_size.py
+
+      - name: Field-loss and row-size mutations are caught
+        run: |
+          python3 tests/mutate_field_loss.py
+          python3 tests/mutate_alarm_row_size.py
+
+      - name: Import status filters keep their configured behavior
+        run: |
+          python3 tests/test_import_filters.py
+          python3 tests/test_onhold_rules.py
+          python3 tests/test_import_daily_hour.py
+
+      - name: Import filter and alert-backed mutations are caught
+        run: |
+          python3 tests/mutate_import_filters.py
+          python3 tests/mutate_alert_backed.py
+          python3 tests/mutate_import_integrity.py
 
       - name: The first-run window is bounded to the 7 days the import reads
         run: python3 tests/test_lookback_bounds.py
@@ -122,8 +166,14 @@ jobs:
       - name: The SOCRadar link has one live shape everywhere
         run: python3 tests/test_alarm_link_format.py
 
+      - name: Import links keep the approval-selected portal tab
+        run: python3 tests/test_alarm_link.py
+
       - name: Workbook renders and its joins are guarded
         run: python3 tests/test_workbook.py
+
+      - name: Workbook and alert-backed guards fail when mutated
+        run: python3 tests/mutate_workbook.py
 
       - name: No secrets in tracked files
         run: |

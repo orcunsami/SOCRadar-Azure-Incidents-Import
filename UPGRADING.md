@@ -6,6 +6,9 @@ It adds a second Logic App, `SOCRadar-Alarm-Sync`, which writes closures and sev
 1. Redeploy it over the same resource group with the same parameters (same `WorkspaceName`,
    `WorkspaceResourceGroup`, `DeployNewWorkspace`). The import Logic App has the same name in both
    repos, so it is updated in place and `SOCRadar-Alarm-Sync` is added next to it.
+   The Import deployment form now selects **All** statuses by default. If you used a narrower
+   status selection, clear **All** and reselect it before redeploying. Direct ARM defaults remain
+   OPEN only (`ImportOpen=true`, `ImportOnHold=false`, `ImportClosed=false`).
 2. Do not delete the `SOCRadar-Alarm-Import` Logic App first. Its role assignment stays behind with a
    dead principal and the next deployment fails with `RoleAssignmentUpdateNotPermitted` (see
    "Redeploy to fix a failed deployment" in the README).

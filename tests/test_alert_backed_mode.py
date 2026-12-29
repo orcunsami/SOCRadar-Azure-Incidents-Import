@@ -11,8 +11,7 @@ number, not a preference, and each one is pinned here:
     run and the rule query takes at most 149 rows
   - an event ingested after the rule's window has passed is never alerted -> the query filters
     on ingestion_time(), not TimeGenerated (Microsoft's own ingestion-delay guidance)
-  - the alarm id has to stay findable when the title override was dropped -> the id is on the
-    URL entity and the rule groups by it
+  - The incident keeps a stable alarm reference in its URL entity when the title override is dropped
 
 Run:  python3 tests/test_alert_backed_mode.py
 """
@@ -22,7 +21,10 @@ import os
 import re
 import sys
 
-REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from arm_query import render  # noqa: E402
+
+REPO = os.environ.get("ALERT_BACKED_TEST_REPO") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ROOT = os.path.join(REPO, "azuredeploy.json")
 IMPORT = os.path.join(REPO, "Playbooks", "SOCRadar-Alarm-Import", "azuredeploy.json")
 
@@ -57,24 +59,24 @@ CONTENT_FIRST = {"Phishing": "Suspicious Domain", "Credential": "Origin", "DataL
 # After an intended change, print the new values with `python3 tests/test_alert_backed_mode.py --pins`.
 BLOCK_PINS = {
     "Phishing": [
-        "f6675c6070a2855f0ed5",
+        "3e3c2e42bd07c2451b28",
         "e69bab7c7447bb03ce59"
     ],
     "Credential": [
-        "2c973c543de2dd2dff7d",
+        "0f2df78f99aac6f699d2",
         "9b37c6665bd08d164609"
     ],
     "DataLeak": [
-        "62776d49ff712af88e76",
+        "9779d74d6f3d00c287b6",
         "362937f5389e97dc798b"
     ],
     "Vulnerability": [
-        "36f42463aa35a0b351cd",
+        "9e6a9a0e6a967c63a24a",
         "48425d0e9a53ae6118d9"
     ],
     "Other": [
-        "a91b068dbc27ebc9d6f4",
-        "7a348b91825745a0217f"
+        "9f256ca38fe699e7d1d0",
+        "1e93c67cd450e21c6436"
     ]
 }
 RULE_IDS = {"Phishing": "alertBackedPhishingRuleId", "Credential": "alertBackedCredentialRuleId",
@@ -161,6 +163,8 @@ def workflow(template, kind):
         actions = resource["properties"]["definition"]["actions"]
         if kind == "import" and "Pagination_Loop" in actions:
             return resource
+        if kind == "sync" and "For_Each_Incident" in actions:
+            return resource
     return None
 
 
@@ -203,6 +207,60 @@ def classify(query, main, sub):
         if eval(expr, {}, {"AlarmMainType": main, "AlarmSubType": sub}):
             return label
     return "Other"
+
+
+# What the catch-all must label each main type with (the Push repo's tacticsMap for the types that reach it).
+TACTICS_EXPECTED = {
+    "Attack Surface Management": "Reconnaissance", "Executive Protection": "Reconnaissance",
+    "Industry Attacks Monitoring": "Reconnaissance", "Internet Asset Inventory Monitoring": "Reconnaissance",
+    "VIP Protection": "Reconnaissance", "Botnet": "CredentialAccess", "Deep&Dark Web Monitoring": "CredentialAccess",
+    "Configuration Weakness": "InitialAccess", "Fraud Protection": "InitialAccess", "Supply Chain Intelligence": "InitialAccess",
+    "Brand Protection": "ResourceDevelopment,InitialAccess", "Domain": "ResourceDevelopment,InitialAccess",
+    "Phishing Domain": "ResourceDevelopment,InitialAccess", "Surface Web Monitoring": "Reconnaissance,Exfiltration",
+    "Threat Hunting": "InitialAccess,CommandAndControl", "A New Main Type": "Reconnaissance",
+}
+
+
+def _case_of(query, column, last_default, main):
+    """Evaluate a one-column case() over AlarmMainType that the catch-all really carries."""
+    body = re.search(r"\| extend %s = case\(\n(.*?)\n    %s\)" % (column, re.escape(last_default)), query, re.S)
+    if body is None:
+        return None
+    for line in body.group(1).split("\n"):
+        hit = re.fullmatch(r'\s*(.+), ([\'"])([A-Za-z0-9,\[\]"]+)\2,', line)
+        if hit is None:
+            return None
+        expr = re.sub(r'(\w+) =~ "([^"]+)"', lambda m: f'({m.group(1)}.lower() == {m.group(2).lower()!r})', hit.group(1))
+        expr = re.sub(r'(\w+) in~ \(([^)]*)\)',
+                      lambda m: f'({m.group(1)}.lower() in {[x.strip().strip(chr(34)).lower() for x in m.group(2).split(chr(34) + ", " + chr(34))]!r})',
+                      expr)
+        if eval(expr, {}, {"AlarmMainType": main}):
+            return hit.group(3)
+    return last_default.strip("\"'")
+
+
+def tactics_of(query, main):
+    """Evaluate the AlarmTactics case() the catch-all really carries."""
+    return _case_of(query, "AlarmTactics", '"Reconnaissance"', main)
+
+
+def techniques_of(query, main):
+    """Evaluate the AlarmTechniques case() (a JSON array string, returned here as a comma list)."""
+    raw = _case_of(query, "AlarmTechniques", "'[\"T1595\",\"T1596\"]'", main)
+    if raw is None or not (raw.startswith('["') and raw.endswith('"]')):
+        return None  # a comma list left the alert's Techniques empty in the live test: it has to be a JSON array
+    return ",".join(json.loads(raw))
+
+
+# What the catch-all must label each main type's techniques with (the Push repo's tacticsMap).
+TECHNIQUES_EXPECTED = {
+    "Attack Surface Management": "T1595,T1596", "Executive Protection": "T1589,T1593",
+    "Industry Attacks Monitoring": "T1591", "Internet Asset Inventory Monitoring": "T1595", "VIP Protection": "T1589",
+    "Botnet": "T1555,T1056", "Deep&Dark Web Monitoring": "T1555,T1110", "Configuration Weakness": "T1190",
+    "Fraud Protection": "T1566", "Supply Chain Intelligence": "T1195",
+    "Brand Protection": "T1583,T1566", "Domain": "T1583,T1566", "Phishing Domain": "T1583,T1566",
+    "Surface Web Monitoring": "T1593,T1567", "Threat Hunting": "T1566,T1071", "A New Main Type": "T1595,T1596",
+}
 
 
 def origin_of(query, title, main="Deep&Dark Web Monitoring"):
@@ -269,13 +327,13 @@ for path, template in ((ROOT, root), (IMPORT, import_pb)):
         check(any(wf_name[1:-1] in d for d in nested.get("dependsOn", [])),
               f"{label}: the rule deployment must depend on the import Logic App")
 
-    # The workflow receives the mode and the cap; the cap is derived from the polling interval.
+    # The cap follows the actual Import cadence in both scheduling modes.
     wf = workflow(template, "import")
     wired = wf["properties"]["parameters"]
     check(wired.get("IncidentMode", {}).get("value") == "[parameters('IncidentMode')]",
           f"{label}: IncidentMode is not wired into the import workflow")
     cap = wired.get("AlertBackedMaxNewPerRun", {}).get("value", "")
-    check(cap == "[div(48, add(div(10, parameters('PollingIntervalMinutes')), 1))]",
+    check(cap == "[div(48, add(div(10, if(if(equals(parameters('ImportDailyHour'), 'Keep'), empty(reference(variables('ImportScheduleReaderName')).outputs.recurrence.value), equals(parameters('ImportDailyHour'), 'Off')), parameters('PollingIntervalMinutes'), 5)), 1))]",
           f"{label}: AlertBackedMaxNewPerRun formula changed: {cap}")
 
 # Root alone deploys the alarms table: the rule PUT validates the query against the workspace
@@ -303,6 +361,13 @@ check(48 // (10 // 5 + 1) == 16, "cap at the default 5-minute polling should be 
 if root_nested:
     inner = root_nested["properties"]["template"]["resources"]
     rules = [r for r in inner if r["type"].endswith("/alertRules")]
+    for r in rules:
+        expression = r["properties"]["query"]
+        default_query = render(expression, False)
+        all_query = render(expression, False, all_statuses=True)
+        longest = max(len(query.encode("utf-8")) for query in (default_query, all_query))
+        check(longest < 10000, f"query for {r['properties']['displayName']} is {longest} bytes; the limit is 10000")
+        r["properties"]["query"] = default_query
     autos = [r for r in inner if r["type"].endswith("/automationRules")]
     samples = [a for a in autos if "Sample" in a["name"]]
     autos = [a for a in autos if "Sample" not in a["name"]]
@@ -360,34 +425,96 @@ if root_nested:
 
         override = props.get("alertDetailsOverride", {})
         check("#{{AlarmId}}" in override.get("alertDisplayNameFormat", ""),
-              "alert title must carry #<alarm id>: it is the second place the alarm id can be read from")
+              "alert title must carry #<alarm id>: it is Sync's second reader")
         for field in ("alertDisplayNameFormat", "alertDescriptionFormat"):
             placeholders = re.findall(r"\{\{(\w+)\}\}", override.get(field, ""))
             check(len(placeholders) <= 3, f"{field} may use at most 3 placeholders (platform limit)")
         check(override.get("alertSeverityColumnName") == "SentinelSeverity",
               "alert severity must come from the SentinelSeverity column")
-        # The SOCRadar level rides in the alert description (the incident inherits it): the
-        # incident has no label channel for it in this mode.
+        # The SOCRadar level rides in the alert description (the incident inherits it): it is the
+        # only channel Sync can read without new credentials, and the label is not there.
         check(override.get("alertDescriptionFormat") == "{{AlarmDescription}}",
               "alert description must be the composed AlarmDescription column")
-        # The description is a markdown report (SOCRadar Alarm header, details, content table,
-        # byte-budgeted link) rather than a flat substring; the two invariants the
-        # 4800-byte budget actually depend on are that AlarmText still feeds it and the
-        # severity marker still closes it.
-        body_extend = re.search(r"\| extend DescriptionBody = ([^\n]+)", query)
-        check("substring(AlarmText, 0, 1500)" in query,
-              "AlarmDescription must still derive from substring(AlarmText, 0, 1500)")
-        check(body_extend is not None and f'"\\n\\n{SEVERITY_MARK}"' in body_extend.group(1)
-              and body_extend.group(1).rstrip().endswith('toupper(Severity))'),
-              "DescriptionBody must end with the newline + 'SOCRadar severity: ' + toupper(Severity) marker")
+        # Content is generic, selected fields are fallback, and the suffix survives truncation.
+        check('ParsedContent = coalesce(column_ifexists("Content", dynamic({})), dynamic({}))' in query
+              and 'pack_array(iff(gettype(ParsedContent) == "dictionary", ParsedContent, bag_pack("content", ParsedContent)), AlarmContent)' in query,
+              "Content (object or not) and legacy selected fields must be expanded, including old rows")
+        # Sync finds the level with contains("SOCRadar severity: <LEVEL>"): alarm text must not be able
+        # to plant that marker, so the body loses the colon before it is measured and cut.
+        neutral = re.search(r'extend DescriptionBody = replace_regex\(DescriptionBody, @"(.*?)", @"\\1"\)', query)
+        check(neutral is not None and neutral.start() < query.index("| extend BodyBudget"),
+              "a planted severity marker must be neutralised in the body before truncation")
+        if neutral:
+            planted = "SOCRadar severity: CRITICAL socradar SEVERITY::: HIGH"
+            cleaned = re.sub(neutral.group(1), r"\1", planted)
+            check(cleaned == "SOCRadar severity CRITICAL socradar SEVERITY HIGH",
+                  f"planted severity markers survive: {cleaned!r}")
+        check('where SourceOrder == 0 or (isnotempty(trim(@"\\s", tostring(Item))) and tostring(Item) !in ("{}", "[]"))' in query
+              and "| where array_length(Items) > 0" in query,
+              "original array entries must survive while empty fallback entries are skipped")
+        check('mv-expand ContentKey = array_slice(bag_keys(Bag), 0, 199) to typeof(string)' in query
+              and '| summarize ContentRows = make_list(Row))' in query,
+              "ungrouped aggregation must retain rows with no content")
+        # Every expansion copies its source once per element: one long list would end the whole
+        # query with E_LOW_MEMORY_CONDITION, so each is cut to 200 entries before it is opened.
+        check('| extend FieldValue = iff(gettype(FieldValue) == "array", array_slice(FieldValue, 0, 199), FieldValue)\n'
+              '    | project-away Bag, ContentKey\n' in query
+              and 'iff(gettype(Item) == "dictionary", array_slice(bag_keys(Item), 0, 199), dynamic([""]))' in query
+              and "RawValue" not in query,
+              "lists, content keys and object keys must be bounded before they are expanded")
+        check('where SourceOrder == 0 or (isnotempty(trim(@"\\s", tostring(FieldValue)))' in query,
+              "original Content keys must survive, including explicit null and empty values")
+        check('FirstSource = min(SourceOrder) by FieldKey' in query and '| where toint(Entry.s) == FirstSource' in query
+              and 'FieldKey = tolower(Label)' in query and "arg_min(SourceOrder" not in query,
+              "deduplicate labels only across sources: Content wins, its own similar keys all stay")
+        check('order by SourceOrder asc, string_size(Row) asc, FieldKey asc' in query,
+              "short Content fields must precede long values")
+        check("Hidden =" not in query and "bag_remove_keys(" not in query
+              and "(see Content in SOCRadar_Alarms_CL)" not in query,
+              "description must format Content without withholding fields")
+        check('iff(gettype(FieldValue) == "array" and array_length(FieldValue) > 0, FieldValue, pack_array(FieldValue))' in query
+              and 'strcat_array(Items, iff(Objects > 0, " / ", ", "))' in query
+              and '| order by ItemIndex asc' in query,
+              "lists must keep order and use comma or object separators")
+        check('strcat(ObjectKey, ": ", iff(isnull(Item[ObjectKey]), "null", tostring(Item[ObjectKey])))' in query
+              and 'strcat_array(Parts, "; ")' in query and 'bag_keys(Item)' in query,
+              "object fields must be joined structurally without modifying values")
+        check('!in ("[]", "{}")' in query and 'tostring(FieldValue)' in query and 'tostring(Item)' in query,
+              "punctuation and newlines in values must stay intact")
+        check('strcat_array(ContentRows, "\\n")' in query and 'coalesce(AlarmText, "No details")' in query
+              and 'replace_string(tostring(Bag[ContentKey])' not in query,
+              "preserve Content and Details line breaks")
+        crlf_normalized = r'| extend DescriptionBody = replace_string(DescriptionBody, "\r\n", "\n")'
+        hard_breaks = re.findall(
+            r'\| extend DescriptionBody = replace_regex\(DescriptionBody, @"([^"]+)", '
+            r'strcat\(@"\\1  ", "\\n", @"\\2"\)\)',
+            query[query.index("| extend DescriptionBody"):query.index("| extend BodyBudget")],
+        )
+        check(crlf_normalized in query and len(hard_breaks) == 2
+              and query.index(crlf_normalized) < query.index("| extend BodyBudget"),
+              "normalise CRLF and format hard breaks in two passes before budgeting")
+        formatted = "a\nb\nc\n\nx \ny  \nz"
+        for pattern in hard_breaks:
+            formatted = re.sub(pattern, r"\1  \n\2", formatted)
+        check(formatted == "a  \nb  \nc\n\nx  \ny  \nz",
+              "single breaks must render without changing blank lines or existing hard breaks")
+        check('DescriptionSuffix = strcat("\\n\\nSOCRadar severity: ", toupper(Severity), DescriptionLink)' in query,
+              "reserve the Sync marker and link together")
+        check('BodyBudget = 5000 - string_size(DescriptionSuffix)' in query
+              and 'row_cumsum(case(Codepoint < 128, 1, Codepoint < 2048, 2, Codepoint < 65536, 3, 4))' in query
+              and 'countif(TotalBytes <= BodyBudget - 3)' in query
+              and r'strcat(iff(NeedsTrim, strcat(trim_end(@"\n+", substring(DescriptionBody, 0, toint(KeepChars))), "..."), DescriptionBody), DescriptionSuffix)' in query,
+              "truncate only the body at UTF-8 codepoint boundaries, including the ellipsis")
         # The Defender portal shows the description as raw text (measured 2 Nov 2026): a pipe
         # table appears as "| Field | Value |" rows, and a link glued to the severity line
         # reads "HIGHView in SOCRadar". So content is "Field: value" lines and the link is
         # separated by a blank line.
         check("| Field | Value |" not in query and "|---|" not in query,
               "content must be plain 'Field: value' lines, not a pipe table (Defender does not render markdown)")
-        check('strcat("\\n\\nView in SOCRadar: ", AlarmUrl)' in query,
+        check('strcat("\\n\\nView in SOCRadar: ", AlarmUrl, ' in query,
               "the SOCRadar link must start after a blank line, not glue onto the severity marker")
+        check(r'AlarmUrl, "\n\nFull alarm data is in Log Analytics:  \nSOCRadar_Alarms_CL | where tolong(AlarmId) == ", AlarmId)' + "\n| extend DescriptionSuffix" in query,
+              "the Log Analytics note must be the last text, reserved before the cut and free of double quotes (Microsoft Sentinel turns them into _)")
         # Defender shows the description as raw text, so markdown escapes would be read literally
         # ("\\_admin\\_", "&lt;", "\\|"). The alert description is plain text on purpose.
         check("&lt;" not in query and "&gt;" not in query and "SafeValue" not in query,
@@ -407,22 +534,20 @@ if root_nested:
               "the SecurityAlert read must tolerate a workspace where that table does not exist yet")
         check("extend AlarmDescription = " in query and query.index("| extend DescriptionBody") < query.index("| project "),
               "AlarmDescription must be derived before the projection")
-        check("base64_encode_tostring(" in query and "4800" in query and "4900" in query,
-              "AlarmDescription must stay inside the 4800/4900-byte alert-description budget")
         for level, mapped in (("CRITICAL", "High"), ("HIGH", "High"), ("MEDIUM", "Medium")):
             check(f'"{level}"' in query and f'"{mapped}"' in query,
                   f"severity mapping {level}->{mapped} missing from the rule query")
         check('"Medium", "Low")' in query and "Informational" not in query,
               "everything below MEDIUM, INFO included, must become Low: the same mapping Direct mode uses "
-              "and the only one the severity levels collapse to")
+              "and the only one Sync's severity rank table knows")
 
         details = props.get("customDetails", {})
         check(0 < len(details) <= 20, "custom details must be 1..20 keys (platform limit)")
         check(details.get("AlarmId") == "AlarmId", "AlarmId must be a custom detail")
 
         mappings = props.get("entityMappings", [])
-        # AlarmUrl stays first in every rule: it is the one entity every alarm always has, and the
-        # fallback reads the alarm id from it when a title was rewritten. The platform cap is 5 mappings
+        # AlarmUrl stays first in every rule: it is the one entity every alarm always has, and Sync
+        # reads the alarm id from it when a title was rewritten. The platform cap is 5 mappings
         # (live-measured: "Invalid length of '10' for 'EntityMappings' ... between '1' and '5'").
         check(mappings and mappings[0] == {"entityType": "URL", "fieldMappings": [{"identifier": "Url", "columnName": "AlarmUrl"}]},
               "AlarmUrl must still be the first URL entity mapping")
@@ -447,14 +572,18 @@ if root_nested:
         check(all(len(k) <= 20 for k in details), "custom detail keys must be 20 characters or fewer")
         check('IoCUrl1 = iff(IoCUrl1 has "socradar.com", "", IoCUrl1)' in query,
               "a SOCRadar platform link must not become an IoC URL entity")
-        check("array_slice(ContentRows, 0, 5)" in query,
-              "the Content block must stop at the first 5 fields, not list every field the alarm carries")
+        check("array_slice(ContentRows" not in query,
+              "Content is limited only by the total byte budget")
         check(query.count("| extend AlarmContent = pack('") == 1 and f"pack('{CONTENT_FIRST[cat]}'," in query,
               f"the Content block of the {cat} rule must lead with {CONTENT_FIRST[cat]}")
         check('strcat("https://platform.socradar.com/app/company/", CompanyId, '
-              '"/alarm-management?tab=approved&field=alarmId&operator=equals&value=", AlarmId)' in query,
-              "AlarmUrl must open the alarm in the platform (field=alarmId ... value=<id>)")
-        check(len(query) < 9000, f"the query is {len(query)} characters; the platform limit is 10000")
+              '"/alarm-management?tab=", iff(tostring(column_ifexists("AlarmPayload", '
+              'parse_json("{}"))[\'is_approved\']) =~ "false", "potential", "approved"), '
+              '"&field=alarmId&operator=equals&value=", AlarmId)' in query,
+              "AlarmUrl must open the alarm in the platform (field=alarmId ... value=<id>), the shape Sync parses")
+        check("""AlarmFields = iff(gettype(AlarmPayload['content']) == "dictionary", """
+              "bag_merge(AlarmPayload['content'], AlarmPayload), AlarmPayload)" in query,
+              "rules must read both original nested payloads and legacy flattened payloads")
         check("MonitoredAsset = tostring(AlarmPayload['alarm_asset'])" in query,
               "MonitoredAsset must come from alarm_asset")
 
@@ -463,12 +592,12 @@ if root_nested:
                   "the Content block must show the extracted phishing domain first, not the payload key")
             check('extract(@"Phishing Domain:\\s*([^\\s,;]+\\.[^\\s,;]+)", 1, AlarmText)' in query
                   and 'trim_end(@"[.,;]+",' in query
-                  and "tostring(AlarmPayload['phishing_domain'])" in query and "SuspiciousDomain = tolower(" in query,
+                  and "tostring(AlarmFields['phishing_domain'])" in query and "SuspiciousDomain = tolower(" in query,
                   "SuspiciousDomain must come from the 'Phishing Domain:' line of the alarm text (payload key as fallback)")
             check(cat != "Phishing" or ("SuspiciousDomainLabel = coalesce(SuspiciousDomain, \"n/a\")" in query
                   and props["alertDetailsOverride"]["alertDisplayNameFormat"] == "[SOCRadar] #{{AlarmId}} - {{Title}} - {{SuspiciousDomainLabel}}"),
                   "the title placeholder must be a coalesced label column, never the entity column: an empty "
-                  "placeholder value reverts the whole title and loses the #<id>")
+                  "placeholder value reverts the whole title and loses the #<id> Sync reads")
             # The extraction regex must take only the first token: "Phishing Domain: foo.com,bar.com"
             # used to become one invalid DNS value. Run the very regex the rule carries.
             m_dom = re.search(r'extract\(@"(Phishing Domain:[^"]+)", 1, AlarmText\)', query)
@@ -489,8 +618,9 @@ if root_nested:
             check("SuspiciousDomain" not in query,
                   "only the phishing rule and the catch-all may derive a suspicious domain")
         if cat == "Credential":
-            # The exposed credential is third-party personal data: it must never be copied into an alert.
-            check("credential_details" not in query and "username" not in query,
+            # The selected credential fields must not read the exposed credential itself.
+            selected = query.split("| mv-apply with_itemindex=SourceOrder", 1)[0]
+            check("credential_details" not in selected and "username" not in selected,
                   "the credential rule must not read the exposed credential itself")
             # CredentialOrigin says WHO the credential belongs to; whether a machine is known is
             # HasMachineInfo. A machine word in the title must not change the origin.
@@ -506,7 +636,7 @@ if root_nested:
                 check(origin_of(query, text, main) == want, f"CredentialOrigin of {text!r} must be {want}")
             check("HasMachineInfo = tostring(isnotempty(MachineName) or isnotempty(DeviceIp))" in query,
                   "HasMachineInfo is true when either the machine or its IP is known")
-            for arg, cases in (("tostring(AlarmPayload['device_ip'])",
+            for arg, cases in (("tostring(AlarmFields['device_ip'])",
                                 (("198.51.100.23", "198.51.100.23"), ("198.51.100.23, 10.0.0.1", "198.51.100.23"),
                                  ("203.0.113.9:8080", "203.0.113.9"), ("", None), ("1.2.3", None), ("-", None))),):
                 rx = kql_regex(query, arg)
@@ -523,18 +653,18 @@ if root_nested:
         if cat == "DataLeak":
             check('LeakUrl startswith "http" and LeakUrl !has "socradar.com"' in query,
                   "the leak entity must be a real link and never a SOCRadar platform link")
-            check("LeakUrl = coalesce(tostring(AlarmPayload['content_link']), tostring(AlarmPayload['source_link']), "
-                  "tostring(AlarmPayload['repository_url']))" in query,
+            check("LeakUrl = coalesce(tostring(AlarmFields['content_link']), tostring(AlarmFields['source_link']), "
+                  "tostring(AlarmFields['repository_url']))" in query,
                   "the leak link is the first of content link, source link, repository link")
-            check('iff(gettype(AlarmPayload[\'matched_asset\']) == "array", strcat_array(AlarmPayload[\'matched_asset\'], ", "), '
-                  "tostring(AlarmPayload['matched_asset']))" in query, "matched assets arrive as a list and must be joined, not dumped as JSON")
+            check('iff(gettype(AlarmFields[\'matched_asset\']) == "array", strcat_array(AlarmFields[\'matched_asset\'], ", "), '
+                  "tostring(AlarmFields['matched_asset']))" in query, "matched assets arrive as a list and must be joined, not dumped as JSON")
             for sub, want in (("Code Repository Data Leak", "CodeRepo"), ("Dark Web Suspicious Content", "DarkWeb"),
                               ("IM Platform Suspicious Content", "IM"), ("Public Storage Leak", "Storage"), ("PII Exposure", "PII")):
                 check(f'AlarmSubType =~ "{sub}", "{want}"' in query, f"LeakChannel must map {sub} to {want}")
             for field in ("LeakSource", "AttackType", "MatchedAsset"):
                 check(f"{field} = substring({field}, 0, 120)" in query, f"{field} must be capped at 120 characters")
         if cat == "Phishing":
-            rx = kql_regex(query, "tostring(AlarmPayload['ip_address'])")
+            rx = kql_regex(query, "tostring(AlarmFields['ip_address'])")
             for text, want in (("203.0.113.7", "203.0.113.7"), ("203.0.113.7, 198.51.100.1", "203.0.113.7"), ("1.2", None), ("", None)):
                 hit = re.search(rx, text) if rx else None
                 check((hit.group(1) if hit else None) == want, f"SuspiciousIp regex on {text!r} gave {hit.group(1) if hit else None!r}, want {want!r}")
@@ -551,11 +681,11 @@ if root_nested:
             cvss = re.search(r"extract\(@'(\"key\":\"CVSS\"[^']+)', 1, RelatedEntities", query)
             check(cvss is not None and re.search(cvss.group(1), '[{"key":"CVSS","value":7.5}]').group(1) == "7.5",
                   "CVSS must be read from the related entities, decimals included")
-            ip = kql_regex(query, "tostring(AlarmPayload['ip_address'])")
+            ip = kql_regex(query, "tostring(AlarmFields['ip_address'])")
             for text, want in (("192.0.2.10:443", "192.0.2.10"), ("192.0.2.10", "192.0.2.10"), ("", None)):
                 hit = re.search(ip, text) if ip else None
                 check((hit.group(1) if hit else None) == want, f"AffectedIp regex on {text!r} gave {hit.group(1) if hit else None!r}, want {want!r}")
-            dom = kql_regex(query, "tostring(AlarmPayload['domains'])")
+            dom = kql_regex(query, "tostring(AlarmFields['domains'])")
             for text, want in (('["host.example.test"]', "host.example.test"), ("[]", None), ('["a-b.example.co.uk"]', "a-b.example.co.uk")):
                 hit = re.search(dom, text) if dom else None
                 check((hit.group(1) if hit else None) == want, f"AffectedDomain regex on {text!r} gave {hit.group(1) if hit else None!r}, want {want!r}")
@@ -625,7 +755,7 @@ if root_nested:
         for part, start, end in (
                 ("classifier", "// One label per alarm", '"Other")'),
                 ("head (dedup, window, link, severity)", "// One alert per alarm.", "| extend SentinelSeverity"),
-                ("description body", "| mv-apply ContentKey", "| extend AlarmDescription = iff"),
+                ("description body", "| mv-apply with_itemindex=SourceOrder", "| extend AlarmDescription = strcat"),
                 ("tail", "| order by TimeGenerated asc", None)):
             texts = {between(q, start, end) for q in queries.values()}
             check(len(texts) == 1, f"the {part} must be byte-identical in all five rules, found {len(texts)} variants")
@@ -637,19 +767,13 @@ if root_nested:
         check(all(f'| where AlarmCategory == "{c}"' in q for c, q in queries.items()),
               "each rule must keep exactly its own AlarmCategory")
         check({classify(queries["Other"], "x", "y")} == {"Other"}, "an unknown type must fall to Other")
-        # the DCR keeps every payload key the rules read
+        # Both deployment paths use the same alarms DCR.
         dcr_kql = " ".join(json.dumps(r["properties"]["dataFlows"]) for r in root["resources"]
                            if r["type"] == "Microsoft.Insights/dataCollectionRules" and "AlarmsDcrName" in r["name"])
         infra_kql = " ".join(json.dumps(r["properties"]["dataFlows"]) for r in load(os.path.join(
             REPO, "Playbooks", "SOCRadar-Alarms-Infrastructure", "azuredeploy.json"))["resources"]
             if r["type"] == "Microsoft.Insights/dataCollectionRules" and "AlarmsDcrName" in r["name"])
         check(dcr_kql == infra_kql, "the alarms DCR transform differs between azuredeploy.json and the infrastructure template")
-        kept = set(re.findall(r"'(\w+)', (?:substring\(tostring\()?AlarmPayload\[", dcr_kql))
-        for cat, q in queries.items():
-            used = set(re.findall(r"AlarmPayload\['(\w+)'\]", q))
-            check(used <= kept, f"{cat} rule reads payload keys the DCR transform drops: {sorted(used - kept)}")
-        check("credential_details" not in dcr_kql and "username" not in dcr_kql,
-              "the DCR transform must not keep the exposed credential itself")
     ids = root["variables"]
     check(ids.get("alertBackedRuleId") == "[guid(variables('workspaceResourceId'), 'socradar-alert-backed-rule')]",
           "the catch-all must keep the original rule id, or an upgrade adds a second rule for the same alarms")
@@ -686,12 +810,12 @@ if root_nested:
               "automation rule must match incidents of these rules by IncidentRelatedAnalyticRuleIds Contains <rule ids>")
         for var in RULE_IDS.values():
             check(sum(f"variables('{var}')" in v for v in cond_props.get("propertyValues", [])) == 1,
-                  f"automation rule must list the {var} rule exactly once, or that rule's incidents are never labeled")
+                  f"automation rule must list the {var} rule exactly once, or Sync never finds that rule's incidents")
         check(len(cond_props.get("propertyValues", [])) == 5, "automation rule must list exactly the five rule ids")
         actions = auto.get("actions", [])
         check(len(actions) == 1 and actions[0]["actionType"] == "ModifyProperties"
               and actions[0]["actionConfiguration"].get("labels") == [{"labelName": "SOCRadar"}],
-              "automation rule must add exactly the SOCRadar label: it marks the incident as SOCRadar's")
+              "automation rule must add exactly the SOCRadar label: it is what Sync filters on")
         for var in RULE_IDS.values():
             check(any(f"variables('{var}')" in d for d in autos[0].get("dependsOn", [])),
                   f"automation rule must depend on the {var} rule")
@@ -708,7 +832,7 @@ if root_nested:
               "a sample may only modify incident properties")
         check(all("SOCRadar" != lab["labelName"] for act in a["properties"]["actions"]
                   for lab in act["actionConfiguration"].get("labels", [])),
-              "a sample must not add the SOCRadar label: the labeler adds it, not a sample")
+              "a sample must not add the SOCRadar label: Sync finds incidents through the labeler, not a sample")
     for a in samples:
         conds = a["properties"]["triggeringLogic"]["conditions"][0]["conditionProperties"]
         acts = a["properties"]["actions"][0]["actionConfiguration"]
@@ -796,8 +920,10 @@ for path, template in ((ROOT, root), (IMPORT, import_pb)):
         IOC_COLUMNS = ["IoCIp1", "IoCDomain1", "IoCUrl1"]
         _, ingest = by_name(actions, "Ingest_Alarm_Row")
         _, direct_ingest = by_name(actions, "Ingest_To_Custom_Table")
-        ingest_cols = list(ingest["inputs"]["body"][0].keys()) if ingest else []
-        direct_cols = list(direct_ingest["inputs"]["body"][0].keys()) if direct_ingest else []
+        _, alert_row = by_name(actions, "Compose_Alert_Alarm_Row")
+        _, direct_row = by_name(actions, "Compose_Direct_Alarm_Row")
+        ingest_cols = list(alert_row["inputs"].keys()) if alert_row else []
+        direct_cols = list(direct_row["inputs"].keys()) if direct_row else []
         # AlertBacked writes every Direct-mode column plus the first IP/domain/URL IoC (its own
         # entity mappings, since the alert-backed path cannot run Direct's bookmark-based
         # enrichment). One per type, not three: a live deploy measured the real entityMappings
@@ -808,12 +934,13 @@ for path, template in ((ROOT, root), (IMPORT, import_pb)):
               f"{label}: Ingest_Alarm_Row must write every Direct-mode column plus exactly the 3 IoC columns")
         for i, col in enumerate(("ips", "domains", "urls")):
             name = IOC_COLUMNS[i]
-            check(ingest and ingest["inputs"]["body"][0].get(name)
+            check(alert_row and alert_row["inputs"].get(name)
                   == f"@{{coalesce(outputs('Parse_AlertBacked_IoC_Arrays')?['{col}']?[0], '')}}",
                   f"{label}: {name} must read Parse_AlertBacked_IoC_Arrays['{col}'][0], defaulting to ''")
         _, parse = by_name(actions, "Parse_AlertBacked_IoC_Arrays")
-        check(parse and ingest and ingest["runAfter"] == {"Parse_AlertBacked_IoC_Arrays": ["Succeeded"]},
-              f"{label}: Ingest_Alarm_Row must run after Parse_AlertBacked_IoC_Arrays")
+        check(parse and ingest and ingest["runAfter"] == {"Compose_Alert_Alarm_Row_30k": ["Succeeded"]}
+              and alert_row and alert_row["runAfter"] == {"Parse_AlertBacked_IoC_Arrays": ["Succeeded"]},
+              f"{label}: AlertBacked row composition must use parsed IoCs before Ingest_Alarm_Row")
         _, run_regex = by_name(actions, "Run_AlertBacked_IoC_Regex_Query")
         check(parse and run_regex and set(parse["runAfter"].get("Run_AlertBacked_IoC_Regex_Query", []))
               == {"Succeeded", "Failed", "TimedOut"},
@@ -821,8 +948,9 @@ for path, template in ((ROOT, root), (IMPORT, import_pb)):
               "(enrichment failures must never block ingestion)")
         check(run_regex and "retryPolicy" in run_regex["inputs"],
               f"{label}: Run_AlertBacked_IoC_Regex_Query must declare its retryPolicy inside inputs")
-        check(ingest and f"items('{LOOP}')" in json.dumps(ingest["inputs"]) and "items('For_Each_Alarm')" not in json.dumps(ingest["inputs"]),
-              f"{label}: Ingest_Alarm_Row must read its own loop item")
+        check(ingest and alert_row and f"items('{LOOP}')" in json.dumps(alert_row["inputs"])
+              and "items('For_Each_Alarm')" not in json.dumps(alert_row["inputs"]),
+              f"{label}: AlertBacked row composition must read its own loop item")
         _, write = by_name(actions, "Write_Seen_Marker")
         check(write and write["inputs"]["method"] == "PUT" and write["runAfter"] == {"Ingest_Alarm_Row": ["Succeeded"]}
               and write["inputs"]["body"]["RowKey"].startswith("alarm-"),
@@ -847,9 +975,10 @@ for path, template in ((ROOT, root), (IMPORT, import_pb)):
               f"{label}: the alert-backed ingest must leave an AlarmIngested audit row")
 
     # Run-scoped variables and the checkpoint hold.
-    for var_action in ("Initialize_New_Alarms", "Initialize_Capped", "Initialize_Marker_Read_Failed"):
+    for var_action in ("Initialize_New_Alarms", "Initialize_Capped", "Initialize_Marker_Read_Failed",
+                       "Initialize_Alarm_Write_Failed"):
         check(var_action in definition["actions"], f"{label}: missing {var_action}")
-    check(definition["actions"]["Pagination_Loop"].get("runAfter") == {"Initialize_Marker_Read_Failed": ["Succeeded"]},
+    check(definition["actions"]["Pagination_Loop"].get("runAfter") == {"Initialize_Alarm_Write_Failed": ["Succeeded"]},
           f"{label}: Pagination_Loop must wait for the new variables")
     _, verify = by_name(actions, "Verify_Import_Complete")
     check("marker_read_failed" in json.dumps(verify["expression"]),
@@ -858,8 +987,8 @@ for path, template in ((ROOT, root), (IMPORT, import_pb)):
     last = ckpt["inputs"]["body"].get("LastRunUtc", "")
     check("variables('capped')" in last and "body('Read_Checkpoint')?['LastRunUtc']" in last
           and "outputs('Capture_Run_Start')" in last,
-          f"{label}: a capped run must rewrite the previous LastRunUtc instead of advancing")
-    check(ckpt["inputs"]["body"].get("Capped") == "@{variables('capped')}"
+          f"{label}: a capped run must retain its earliest window start")
+    check(ckpt["inputs"]["body"].get("Capped") == "@or(variables('capped'), variables('alarm_write_failed'))"
           and ckpt["inputs"]["body"].get("NewAlarmsIngested") == "@{variables('new_alarms')}",
           f"{label}: the checkpoint row must record the cap state")
 

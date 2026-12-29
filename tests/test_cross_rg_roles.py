@@ -55,10 +55,15 @@ for rel in FILES:
         )
 
     nested_import = 0
-    for resource in template["resources"]:
+    resources = template["resources"]
+    if isinstance(resources, dict):
+        resources = resources.values()
+    for resource in resources:
         if resource["type"] != "Microsoft.Resources/deployments":
             continue
         inner = resource["properties"]["template"]["resources"]
+        if isinstance(inner, dict):
+            inner = inner.values()
         for assignment in inner:
             if assignment["type"] != "Microsoft.Authorization/roleAssignments":
                 continue

@@ -102,7 +102,7 @@
                         {
                             "name": "AlarmText",
                             "type": "string",
-                            "description": "Alarm description (truncated to 4000 chars)"
+                            "description": "Original alarm text from SOCRadar"
                         },
                         {
                             "name": "AlarmDate",
@@ -112,7 +112,7 @@
                         {
                             "name": "AlarmPayload",
                             "type": "dynamic",
-                            "description": "Full SOCRadar alarm JSON"
+                            "description": "SOCRadar alarm without alarm_text; large alarms are shortened and flagged in ContentTruncated"
                         },
                         {
                             "name": "IoCIp1",
@@ -128,6 +128,26 @@
                             "name": "IoCUrl1",
                             "type": "string",
                             "description": "First-3 URL indicator extracted from the alarm (empty if none)"
+                        },
+                        {
+                            "name": "Content",
+                            "type": "dynamic",
+                            "description": "Original content value from the SOCRadar alarm"
+                        },
+                        {
+                            "name": "AlarmDetails",
+                            "type": "dynamic",
+                            "description": "Alarm fields other than alarm_text and content, such as history, notes, response, assignees and related entities; large alarms are shortened"
+                        },
+                        {
+                            "name": "ContentRemovedKeys",
+                            "type": "dynamic",
+                            "description": "Legacy column retained for existing deployments and historical rows. Empty for new alarms."
+                        },
+                        {
+                            "name": "ContentTruncated",
+                            "type": "boolean",
+                            "description": "Flags original text or JSON values above 64,000 characters; live per-string storage limit measured at 262,144 bytes"
                         }
                     ]
                 },
@@ -225,7 +245,7 @@
                         "destinations": [
                             "workspace"
                         ],
-                        "transformKql": "source | extend AlarmPayload = pack('alarm_id', AlarmPayload['alarm_id'], 'status', AlarmPayload['status'], 'alarm_risk_level', AlarmPayload['alarm_risk_level'], 'alarm_text', AlarmPayload['alarm_text'], 'alarm_type_details', AlarmPayload['alarm_type_details'], 'alarm_asset', AlarmPayload['alarm_asset'], 'date', AlarmPayload['date'], 'tags', AlarmPayload['tags'], 'compromised_domains', AlarmPayload['content']['compromised_domains'], 'compromised_ips', AlarmPayload['content']['compromised_ips'], 'malware_family', AlarmPayload['content']['malware_family'], 'malware_path', AlarmPayload['content']['malware_path'], 'phishing_domain', AlarmPayload['content']['phishing_domain'], 'ip_address', AlarmPayload['content']['ip_address'], 'score', AlarmPayload['content']['score'], 'phishing_keyword', AlarmPayload['content']['phishing_keyword'], 'computer_name', AlarmPayload['content']['computer_name'], 'device_ip', AlarmPayload['content']['device_ip'], 'country', AlarmPayload['content']['country'], 'asset_match', AlarmPayload['content']['asset_match'], 'content_link', AlarmPayload['content']['content_link'], 'source_link', AlarmPayload['content']['source_link'], 'repository_url', AlarmPayload['content']['repository_url'], 'source', AlarmPayload['content']['source'], 'attack_type', AlarmPayload['content']['attack_type'], 'matched_asset', AlarmPayload['content']['matched_asset'], 'domains', AlarmPayload['content']['domains'], 'cve_id', AlarmPayload['content']['cve_id'], 'cvss', AlarmPayload['content']['cvss'], 'affected_software', AlarmPayload['content']['affected_software'], 'related_entities', substring(tostring(AlarmPayload['alarm_related_entities']), 0, 4000), 'related_assets', substring(tostring(AlarmPayload['alarm_related_assets']), 0, 4000))",
+                        "transformKql": "source | extend Content = AlarmPayload['content'] | extend ContentTruncated = (strlen(tostring(Content)) > 64000 or strlen(tostring(AlarmPayload)) > 64000 or strlen(AlarmText) > 64000 or tostring(AlarmPayload['row_shortened']) =~ 'true') | extend AlarmDetails = bag_remove_keys(AlarmPayload, parse_json('[\"alarm_text\",\"content\"]')) | extend AlarmPayload = bag_remove_keys(AlarmPayload, parse_json('[\"alarm_text\"]')) | extend ContentRemovedKeys = parse_json('[]')",
                         "outputStream": "[variables('AlarmsStreamName')]"
                     }
                 ]

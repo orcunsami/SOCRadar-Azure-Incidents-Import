@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Every template here must be the parent's template minus the Sync half, and nothing else.
+"""Every template here must match the parent except documented import-only omissions.
 
 This repo was cut from SOCRadar-Azure-Incidents at the commit in PARENT_SHA. Two copies of a
 4000-line template drift apart one hand edit at a time, so this check fetches the parent's
@@ -28,6 +28,16 @@ RAW = "https://raw.githubusercontent.com/orcunsami/SOCRadar-Azure-Incidents/{ref
 # file -> [(kind, path prefix, why)]. Paths read "resources[type|name] > properties > ...".
 ALLOWED = {
     'azuredeploy.json': [
+        ('removed', 'parameters > DeployIocEnrichment',
+         'the optional standalone IOC Enrichment playbook is not part of this import-only product'),
+        ('removed', 'parameters > IocMaxIndicators',
+         'the optional standalone IOC Enrichment playbook is not part of this import-only product'),
+        ('removed', 'parameters > IocRiskScoreThreshold',
+         'the optional standalone IOC Enrichment playbook is not part of this import-only product'),
+        ('removed', 'parameters > SocradarIocApiKey',
+         'the optional standalone IOC Enrichment playbook is not part of this import-only product'),
+        ('removed', 'resources > [Microsoft.Resources/deployments|deploy-ioc-enrichment]',
+         'the optional standalone IOC Enrichment playbook is not part of this import-only product'),
         ('changed', 'metadata > description',
          'the description no longer promises a write-back'),
         ('removed', 'outputs > syncLogicAppName',
