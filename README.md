@@ -549,8 +549,8 @@ entity mappings, and relates that bookmark to the incident.
 - Bookmark write needs **Microsoft Sentinel Contributor**, which Responder does not include --
   the import playbook's identity is raised to Contributor only while this is `true`.
 - Entities can take a few minutes to appear after the incident is created.
-- An alarm with more than 300,000 bytes of text and content is searched only in its first 250,000
-  characters, or its first 100,000 if those 250,000 characters are themselves over 300,000 bytes
+- An alarm with more than 700,000 bytes of text and content is searched only in its first 600,000
+  characters, or its first 230,000 if those 600,000 characters are themselves over 700,000 bytes
   (enough non-ASCII letters). Defender compatible mode has the same limit.
 - Enrichment failures never block the import -- the incident and audit log are unaffected.
 
