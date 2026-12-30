@@ -95,6 +95,8 @@ def run(tree, context):
     if name == "coalesce":
         return next((v for v in values if v is not None), None)
     functions = {
+        "first": lambda a: a[0] if a else None,
+        "replace": lambda a, old, new: a.replace(old, new),
         "createArray": lambda *a: list(a),
         "greater": lambda a, b: a > b,
         "greaterOrEquals": lambda a, b: a >= b,

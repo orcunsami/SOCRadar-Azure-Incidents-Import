@@ -144,7 +144,7 @@ exist. Deploy into the workspace's own resource group to use alert-backed mode.
 | `ImportAllStatuses` | `false` | In the deployment form, **All** is selected by default. `true` imports every status without sending a status filter |
 | `IncidentMode` | `AlertBacked` | `AlertBacked` writes the alarms to `SOCRadar_Alarms_CL` and a scheduled analytics rule raises one alert and one incident per alarm, which is what makes them show up in the Microsoft Defender portal. `Direct` creates the incidents from the import Logic App; they never reach the Defender portal, and it is the only value that works when the workspace is in another resource group -- see [Incident mode](#incident-mode) |
 | `EnableIoCEnrichment` | `true` | Attach IP/domain/URL indicators from the alarm to the incident as entities (see [IoC Entity Enrichment](#ioc-entity-enrichment)) |
-| `EnableAuditLogging` | `true` | Writes audit events to `SOCRadarAuditLog_CL` |
+| `EnableAuditLogging` | `true` | Writes audit events to `SOCRadarAuditLog_CL`. For an alarm above 600,000 bytes, `FullAlarmJson` holds only `alarm_id` and `truncated_payload`, the first 65,000 characters of the alarm as JSON text |
 | `EnableCredentialRule` | `true` | `AlertBacked` only. `false` switches off the rule that raises an incident for every credential and botnet alarm; those alarms get no incident from any rule -- see [The five rules](#the-five-rules) |
 | `DeploySampleAutomationRules` | `false` | `AlertBacked` only. `true` adds two example automation rules to copy from -- see [Sample automation rules](#sample-automation-rules) |
 | `EnableAlarmsTable` | `true` | Stores alarm fields in `SOCRadar_Alarms_CL`. The workbook and three of the five hunting queries need it. Forced on by `IncidentMode=AlertBacked` |
@@ -551,7 +551,7 @@ entity mappings, and relates that bookmark to the incident.
 - Entities can take a few minutes to appear after the incident is created.
 - An alarm with more than 700,000 bytes of text and content is searched only in its first 600,000
   characters, or its first 230,000 if those 600,000 characters are themselves over 700,000 bytes
-  (enough non-ASCII letters). Defender compatible mode has the same limit.
+  (enough non-ASCII letters). The word at the cut is left out. Defender compatible mode has the same limit.
 - Enrichment failures never block the import -- the incident and audit log are unaffected.
 
 Set `EnableIoCEnrichment=false` to keep the import identity on `SentinelRoleLevel` (Responder).
