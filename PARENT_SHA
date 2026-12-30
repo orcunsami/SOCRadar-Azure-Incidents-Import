@@ -1,3 +1,3 @@
 # Parent repo orcunsami/SOCRadar-Azure-Incidents, the commit this repo was cut from.
 # tools/check_parent_subset.py compares every template here against it. Bump on purpose.
-b7d05b81f735c44e720e363b4fa7bd870e16c922
+a2bac32071bcd429075b677c931591fdb63c43d8

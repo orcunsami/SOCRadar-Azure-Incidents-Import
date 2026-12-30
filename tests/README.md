@@ -17,6 +17,8 @@ shape and never runs a workflow action.
 | `test_checkpoint.py` | The import window comes from the storage checkpoint, not from incident titles: the account's name and security properties, the role assignment's scope, the GET/PUT headers Table Storage requires, and that the checkpoint is written only after a complete read |
 | `../tools/check_commit_hygiene.sh` | Before pushing: fails when a commit message in `master..HEAD` carries a company id, a workspace or resource group name, an alarm id or a tool signature. Runs in CI too; `--msg-file` makes it a `commit-msg` hook |
 | `test_daily_rescan.py` | The shipped lookback expression, evaluated at fixed clock times: once a day after 09:00 UTC it reaches back 5 days, otherwise the gap since the last run, never past 7 days; no parameter exposes it; every SOCRadar call sends a User-Agent |
+| `test_ioc_query_size.py` | The indicator query carries at most 300,000 bytes of the alarm, keeps small alarms whole and never reports a cut indicator |
+| `mutate_ioc_query_size.py` | Breaks that query in 5 ways in both template copies; the test must fail each one |
 | `test_lookback_bounds.py` | `InitialLookbackMinutes` is bounded 10 to 10080 in the combined template and the standalone import playbook, the default sits inside, and 10080 is the clamp in `Determine_Lookback` |
 | `mutate_lookback_bounds.py` | Moves each bound and the clamp in both template copies (6 mutations); the bounds test must fail each one |
 | `test_no_writeback.py` | The deployable template carries one Logic App, every call to SOCRadar is a GET, and no write-back string is left in any template |
